@@ -1,0 +1,7 @@
+{
+  "name": "aws-profile",
+  "env": {
+    "production": {},
+    "preview": {}
+  }
+}
