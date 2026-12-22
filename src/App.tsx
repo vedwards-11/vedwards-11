@@ -166,7 +166,7 @@ function App() {
             {command('Set environment', envCommand)}
             {selected.ssoStartUrl ? (selected.ssoRegion ? command('SSO login & identity', ssoCommand) : <p className="inline-note">Set the Identity Center region in the config generator before using SSO.</p>) : selected.id === '1' ? command('AWS login & identity', `aws login --profile ${selected.name} && aws sts get-caller-identity --profile ${selected.name}`) : <p className="inline-note">Configure credentials for this profile using your authentication method before checking its identity.</p>}
             {!selected.ssoStartUrl && selected.id !== '1' && command('Check identity', `aws sts get-caller-identity --profile ${selected.name}`)}
-            {selected.id === '1' && command('Deploy Amplify preview', deployCommand)}<p className="copy-message" role="status">{copyMessage}</p>
+            {selected.id === '1' && <><p className="inline-note">Deployment requires AWS CLI v2 with Amplify Gen 3 support. Check with <code>aws amplifygen3 help</code>; if unavailable, install or update the CLI as described in the <a href="https://docs.aws.amazon.com/amplify/latest/userguide/getting-started.html" target="_blank" rel="noreferrer">Amplify deployment guide</a>.</p>{command('Deploy Amplify preview', deployCommand)}</>}<p className="copy-message" role="status">{copyMessage}</p>
           </section>
         </div>}
         {tab === 'config' && <div className="columns">
