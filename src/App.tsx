@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import { getSsoConfig } from './ssoConfig'
 
 type ProfileStatus = 'Verified' | 'Unverified' | 'Pending Config'
 type Partition = 'Commercial' | 'GovCloud'
@@ -61,12 +62,6 @@ function loadProfiles(): AwsProfile[] {
     return DEFAULT_PROFILES
   }
   return DEFAULT_PROFILES
-}
-
-function getSsoConfig(profile: AwsProfile): string {
-  return profile.ssoStartUrl
-    ? `[sso-session ${profile.name}-sso]\nsso_start_url = ${profile.ssoStartUrl}\nsso_region = ${profile.ssoRegion}\nsso_registration_scopes = sso:account:access\n\n[profile ${profile.name}]\nsso_session = ${profile.name}-sso\nsso_account_id = ${profile.accountId}\nsso_role_name = ${profile.ssoRoleName}\nregion = ${profile.region}\noutput = json`
-    : `[profile ${profile.name}]\nregion = ${profile.region}\noutput = json`
 }
 
 function App() {
@@ -179,7 +174,7 @@ function App() {
               const value = event.target.value
               if (value === '' || /^[a-z0-9-]+$/.test(value)) setProfiles((current) => current.map((item) => item.id === selected.id ? { ...item, ssoRegion: value } : item))
             }} placeholder="e.g. us-east-1" /></label> : <p className="inline-note">This block sets the default region only; configure credentials separately using your authentication method.</p>}
-            {selected.ssoStartUrl && !selected.ssoRegion ? <p className="inline-note">Enter the confirmed Identity Center region to generate an SSO configuration.</p> : command('~/.aws/config', configSnippet)}<p className="copy-message" role="status">{copyMessage}</p>
+            {selected.ssoStartUrl ? (configSnippet ? command('~/.aws/config', configSnippet) : <p className="inline-note">Enter the confirmed Identity Center region to generate an SSO configuration.</p>) : command('~/.aws/config', `[profile ${selected.name}]\nregion = ${selected.region}\noutput = json`)}<p className="copy-message" role="status">{copyMessage}</p>
           </section>
           <section className="section"><p className="eyebrow">PROFILE DIRECTORY</p><h2>Add a profile</h2><form className="profile-form" onSubmit={addProfile}>
             <label>Profile name<input required value={name} onChange={(event) => setName(event.target.value)} placeholder="my-profile" /></label>
