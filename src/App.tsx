@@ -12,6 +12,7 @@ interface AwsProfile {
   region: string
   partition: Partition
   ssoStartUrl: string
+  ssoRegion: string
   ssoRoleName: string
   status: ProfileStatus
   notes: string
@@ -20,17 +21,16 @@ interface AwsProfile {
 const STORAGE_KEY = 'aws_profile_portal_v2'
 const PREVIEW_URL = 'https://preview-l6ph--aws-profile.amplify.app'
 const PREVIOUS_DEPLOYMENT_URL = 'https://c3ydjepqkz--aws-profile.amplify.app'
-const DEPLOY_COMMAND = 'npm run build && AWS_CONFIG_FILE="$HOME/.aws/config.bak-20261221T113725Z" AWS_PROFILE=agent-toolkit-new AWS_REGION=us-east-2 aws amplifygen3 deploy --prebuilt dist'
 const DEFAULT_PROFILES: AwsProfile[] = [
   {
     id: '1', name: 'agent-toolkit-new', accountId: '020274810811', region: 'us-east-2',
-    partition: 'Commercial', ssoStartUrl: '', ssoRoleName: 'AdministratorAccess',
+    partition: 'Commercial', ssoStartUrl: '', ssoRegion: '', ssoRoleName: 'AdministratorAccess',
     status: 'Verified', notes: 'Primary Amplify Gen 3 deployment profile',
   },
   {
     id: '2', name: 'techsavvy-govcloud', accountId: '575467220777', region: 'us-gov-west-1',
     partition: 'GovCloud', ssoStartUrl: 'https://start.us-gov-west-1.us-gov-home.awsapps.com/directory/d-9867275b80',
-    ssoRoleName: 'AdministratorAccess', status: 'Unverified',
+    ssoRegion: '', ssoRoleName: 'AdministratorAccess', status: 'Unverified',
     notes: 'TechSavvy GovCloud IAM Identity Center (d-9867275b80) - run aws sso login to verify',
   },
 ]
@@ -43,6 +43,7 @@ function validProfile(value: unknown): value is AwsProfile {
     && typeof profile.region === 'string' && /^[a-z0-9-]+$/.test(profile.region)
     && (profile.partition === 'Commercial' || profile.partition === 'GovCloud')
     && typeof profile.ssoStartUrl === 'string' && (profile.ssoStartUrl === '' || /^https:\/\/[^\s]+$/.test(profile.ssoStartUrl))
+    && typeof profile.ssoRegion === 'string' && (profile.ssoRegion === '' || /^[a-z0-9-]+$/.test(profile.ssoRegion))
     && typeof profile.ssoRoleName === 'string' && /^[A-Za-z0-9_+=,.@-]+$/.test(profile.ssoRoleName)
     && (profile.status === 'Verified' || profile.status === 'Unverified' || profile.status === 'Pending Config')
     && typeof profile.notes === 'string'
@@ -51,7 +52,11 @@ function validProfile(value: unknown): value is AwsProfile {
 function loadProfiles(): AwsProfile[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
-    if (Array.isArray(saved) && saved.length > 0 && saved.every(validProfile)) return saved
+    if (Array.isArray(saved) && saved.length > 0) {
+      const migrated = saved.map((profile: unknown) =>
+        profile && typeof profile === 'object' && !('ssoRegion' in profile) ? { ...profile, ssoRegion: '' } : profile)
+      if (migrated.every(validProfile)) return migrated
+    }
   } catch {
     return DEFAULT_PROFILES
   }
@@ -69,6 +74,7 @@ function App() {
   const [region, setRegion] = useState('us-east-2')
   const [partition, setPartition] = useState<Partition>('Commercial')
   const [ssoStartUrl, setSsoStartUrl] = useState('')
+  const [ssoRegion, setSsoRegion] = useState('')
   const [ssoRoleName, setSsoRoleName] = useState('AdministratorAccess')
   const selected = profiles.find((profile) => profile.id === selectedId) || profiles[0]
 
@@ -91,10 +97,12 @@ function App() {
     const profileRegion = region.trim()
     const profileRole = ssoRoleName.trim()
     const url = ssoStartUrl.trim()
+    const identityRegion = ssoRegion.trim()
     if (!/^[A-Za-z0-9_-]+$/.test(profileName) || !/^\d{12}$/.test(accountId.trim()) ||
         !/^[a-z0-9-]+$/.test(profileRegion) || !/^[A-Za-z0-9_+=,.@-]+$/.test(profileRole) ||
-        (url !== '' && !/^https:\/\/[^\s]+$/.test(url))) {
-      setFormMessage('Check the profile name, 12-digit account, region, role, and HTTPS URL.')
+        (url !== '' && (!/^https:\/\/[^\s]+$/.test(url) || !/^[a-z0-9-]+$/.test(identityRegion))) ||
+        (identityRegion !== '' && !/^[a-z0-9-]+$/.test(identityRegion))) {
+      setFormMessage('Check the profile name, 12-digit account, regions, role, and HTTPS URL. An SSO region is required with a start URL.')
       return
     }
     if (profiles.some((profile) => profile.name === profileName)) {
@@ -103,7 +111,7 @@ function App() {
     }
     const created: AwsProfile = {
       id: crypto.randomUUID(), name: profileName, accountId: accountId.trim(), region: profileRegion,
-      partition, ssoStartUrl: url, ssoRoleName: profileRole, status: url ? 'Unverified' : 'Pending Config',
+      partition, ssoStartUrl: url, ssoRegion: identityRegion, ssoRoleName: profileRole, status: url ? 'Unverified' : 'Pending Config',
       notes: 'Custom profile',
     }
     setProfiles((current) => [...current, created])
@@ -111,6 +119,7 @@ function App() {
     setName('')
     setAccountId('')
     setSsoStartUrl('')
+    setSsoRegion('')
     setFormMessage('')
     setTab('profiles')
   }
@@ -122,9 +131,12 @@ function App() {
     if (selectedId === id) setSelectedId(remaining[0].id)
   }
 
-  const configSnippet = `[sso-session ${selected.name}-sso]\nsso_start_url = ${selected.ssoStartUrl || '<YOUR-SSO-START-URL>'}\nsso_region = ${selected.region}\nsso_registration_scopes = sso:account:access\n\n[profile ${selected.name}]\nsso_session = ${selected.name}-sso\nsso_account_id = ${selected.accountId}\nsso_role_name = ${selected.ssoRoleName}\nregion = ${selected.region}\noutput = json`
+  const configSnippet = selected.ssoStartUrl
+    ? `[sso-session ${selected.name}-sso]\nsso_start_url = ${selected.ssoStartUrl}\nsso_region = ${selected.ssoRegion}\nsso_registration_scopes = sso:account:access\n\n[profile ${selected.name}]\nsso_session = ${selected.name}-sso\nsso_account_id = ${selected.accountId}\nsso_role_name = ${selected.ssoRoleName}\nregion = ${selected.region}\noutput = json`
+    : `[profile ${selected.name}]\nregion = ${selected.region}\noutput = json`
   const envCommand = `export AWS_PROFILE=${selected.name} AWS_REGION=${selected.region}`
   const ssoCommand = `aws sso login --profile ${selected.name} && aws sts get-caller-identity --profile ${selected.name}`
+  const deployCommand = `npm run build && AWS_PROFILE=${selected.name} AWS_REGION=${selected.region} aws amplifygen3 deploy --prebuilt dist`
 
   function command(label: string, value: string) {
     return <div className="command"><div className="command-heading"><span>{label}</span><button type="button" className="copy-button" onClick={() => void copy(value, label)}>Copy</button></div><pre>{value}</pre></div>
@@ -151,21 +163,26 @@ function App() {
             </article>)}</div>
           </section>
           <section className="section commands-section"><p className="eyebrow">COMMANDS / {selected.partition.toUpperCase()}</p><h2>CLI actions</h2><p className="subtle">{selected.notes}</p>
-            {command('Set environment', envCommand)}{command('SSO login & identity', ssoCommand)}
-            {selected.name === 'agent-toolkit-new' && <p className="inline-note">This profile currently uses AWS login, not an SSO session. Use <code>aws login --profile agent-toolkit-new</code> to reauthenticate.</p>}
-            {command('Deploy Amplify preview', DEPLOY_COMMAND)}<p className="copy-message" role="status">{copyMessage}</p>
+            {command('Set environment', envCommand)}
+            {selected.ssoStartUrl ? (selected.ssoRegion ? command('SSO login & identity', ssoCommand) : <p className="inline-note">Set the Identity Center region in the config generator before using SSO.</p>) : selected.id === '1' ? command('AWS login & identity', `aws login --profile ${selected.name} && aws sts get-caller-identity --profile ${selected.name}`) : <p className="inline-note">Configure credentials for this profile using your authentication method before checking its identity.</p>}
+            {!selected.ssoStartUrl && selected.id !== '1' && command('Check identity', `aws sts get-caller-identity --profile ${selected.name}`)}
+            {selected.id === '1' && command('Deploy Amplify preview', deployCommand)}<p className="copy-message" role="status">{copyMessage}</p>
           </section>
         </div>}
         {tab === 'config' && <div className="columns">
           <section className="section"><p className="eyebrow">CONFIGURATION / {selected.name.toUpperCase()}</p><h2>Config generator</h2><p className="subtle">Add this block to your existing config. Do not overwrite other profiles. Confirm the Identity Center region and URL first.</p>
-            {selected.name === 'agent-toolkit-new' && <p className="inline-note">This profile uses AWS login; an SSO configuration would be an alternative and requires a confirmed start URL.</p>}
-            {command('~/.aws/config', configSnippet)}<p className="copy-message" role="status">{copyMessage}</p>
+            {selected.ssoStartUrl ? <label>Identity Center region<input value={selected.ssoRegion} onChange={(event) => {
+              const value = event.target.value
+              if (value === '' || /^[a-z0-9-]+$/.test(value)) setProfiles((current) => current.map((item) => item.id === selected.id ? { ...item, ssoRegion: value } : item))
+            }} placeholder="e.g. us-east-1" /></label> : <p className="inline-note">This block sets the default region only; configure credentials separately using your authentication method.</p>}
+            {selected.ssoStartUrl && !selected.ssoRegion ? <p className="inline-note">Enter the confirmed Identity Center region to generate an SSO configuration.</p> : command('~/.aws/config', configSnippet)}<p className="copy-message" role="status">{copyMessage}</p>
           </section>
           <section className="section"><p className="eyebrow">PROFILE DIRECTORY</p><h2>Add a profile</h2><form className="profile-form" onSubmit={addProfile}>
             <label>Profile name<input required value={name} onChange={(event) => setName(event.target.value)} placeholder="my-profile" /></label>
             <label>12-digit account ID<input required inputMode="numeric" maxLength={12} value={accountId} onChange={(event) => setAccountId(event.target.value)} placeholder="000000000000" /></label>
             <div className="form-row"><label>Partition<select value={partition} onChange={(event) => setPartition(event.target.value as Partition)}><option>Commercial</option><option>GovCloud</option></select></label><label>Default region<input required value={region} onChange={(event) => setRegion(event.target.value)} /></label></div>
             <label>Identity Center start URL <span className="optional">optional</span><input type="url" value={ssoStartUrl} onChange={(event) => setSsoStartUrl(event.target.value)} placeholder="https://..." /></label>
+            <label>Identity Center region <span className="optional">required for SSO</span><input value={ssoRegion} onChange={(event) => setSsoRegion(event.target.value)} placeholder="e.g. us-east-1" /></label>
             <label>SSO role name<input required value={ssoRoleName} onChange={(event) => setSsoRoleName(event.target.value)} /></label>
             {formMessage && <p className="form-error" role="alert">{formMessage}</p>}<button type="submit" className="primary">Add profile</button>
           </form></section>
