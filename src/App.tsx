@@ -63,6 +63,12 @@ function loadProfiles(): AwsProfile[] {
   return DEFAULT_PROFILES
 }
 
+function getSsoConfig(profile: AwsProfile): string {
+  return profile.ssoStartUrl
+    ? `[sso-session ${profile.name}-sso]\nsso_start_url = ${profile.ssoStartUrl}\nsso_region = ${profile.ssoRegion}\nsso_registration_scopes = sso:account:access\n\n[profile ${profile.name}]\nsso_session = ${profile.name}-sso\nsso_account_id = ${profile.accountId}\nsso_role_name = ${profile.ssoRoleName}\nregion = ${profile.region}\noutput = json`
+    : `[profile ${profile.name}]\nregion = ${profile.region}\noutput = json`
+}
+
 function App() {
   const [profiles, setProfiles] = useState<AwsProfile[]>(loadProfiles)
   const [selectedId, setSelectedId] = useState(() => profiles[0].id)
@@ -131,9 +137,7 @@ function App() {
     if (selectedId === id) setSelectedId(remaining[0].id)
   }
 
-  const configSnippet = selected.ssoStartUrl
-    ? `[sso-session ${selected.name}-sso]\nsso_start_url = ${selected.ssoStartUrl}\nsso_region = ${selected.ssoRegion}\nsso_registration_scopes = sso:account:access\n\n[profile ${selected.name}]\nsso_session = ${selected.name}-sso\nsso_account_id = ${selected.accountId}\nsso_role_name = ${selected.ssoRoleName}\nregion = ${selected.region}\noutput = json`
-    : `[profile ${selected.name}]\nregion = ${selected.region}\noutput = json`
+  const configSnippet = getSsoConfig(selected)
   const envCommand = `export AWS_PROFILE=${selected.name} AWS_REGION=${selected.region}`
   const ssoCommand = `aws sso login --profile ${selected.name} && aws sts get-caller-identity --profile ${selected.name}`
   const deployCommand = `npm run build && AWS_PROFILE=${selected.name} AWS_REGION=${selected.region} aws amplifygen3 deploy --prebuilt dist`
