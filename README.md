@@ -2,6 +2,11 @@
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
+Use Node.js 20.19 or later within the 20.x series, or 22.12 or later.
+The preview deployment command checks the resolved AWS identity's account and
+commercial partition before deploying. The production helper requires the
+`lint`, `test`, and `build` npm scripts on both branches and stops if any are missing.
+
 Currently, two official plugins are available:
 
 - [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)

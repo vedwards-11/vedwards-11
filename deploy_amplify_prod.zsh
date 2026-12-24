@@ -25,12 +25,9 @@ has_npm_script() {
 
 verify_build() {
   for step in lint test build; do
-    if has_npm_script "$step"; then
-      print "== npm run ${step} =="
-      npm run "$step"
-    else
-      print "== skip npm run ${step} (not defined in package.json) =="
-    fi
+    has_npm_script "$step" || die "Required npm script '${step}' is missing from package.json."
+    print "== npm run ${step} =="
+    npm run "$step"
   done
 }
 
