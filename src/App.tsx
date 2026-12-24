@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { getSsoConfig } from './ssoConfig'
+import { supportsAmplifyGen3, supportsAwsLogin } from './profileActions'
 
 type ProfileStatus = 'Verified' | 'Unverified' | 'Pending Config'
 type Partition = 'Commercial' | 'GovCloud'
@@ -136,6 +137,8 @@ function App() {
   const envCommand = `export AWS_PROFILE=${selected.name} AWS_REGION=${selected.region}`
   const ssoCommand = `aws sso login --profile ${selected.name} && aws sts get-caller-identity --profile ${selected.name}`
   const deployCommand = `npm run build && AWS_PROFILE=${selected.name} AWS_REGION=${selected.region} aws amplifygen3 deploy --prebuilt dist`
+  const canUseAwsLogin = supportsAwsLogin(selected, DEFAULT_PROFILES[0])
+  const canDeploy = supportsAmplifyGen3(selected, DEFAULT_PROFILES[0])
 
   function command(label: string, value: string) {
     return <div className="command"><div className="command-heading"><span>{label}</span><button type="button" className="copy-button" onClick={() => void copy(value, label)}>Copy</button></div><pre>{value}</pre></div>
@@ -163,9 +166,9 @@ function App() {
           </section>
           <section className="section commands-section"><p className="eyebrow">COMMANDS / {selected.partition.toUpperCase()}</p><h2>CLI actions</h2><p className="subtle">{selected.notes}</p>
             {command('Set environment', envCommand)}
-            {selected.ssoStartUrl ? (selected.ssoRegion ? command('SSO login & identity', ssoCommand) : <p className="inline-note">Set the Identity Center region in the config generator before using SSO.</p>) : selected.id === '1' ? command('AWS login & identity', `aws login --profile ${selected.name} && aws sts get-caller-identity --profile ${selected.name}`) : <p className="inline-note">Configure credentials for this profile using your authentication method before checking its identity.</p>}
-            {!selected.ssoStartUrl && selected.id !== '1' && command('Check identity', `aws sts get-caller-identity --profile ${selected.name}`)}
-            {selected.id === '1' && <><p className="inline-note">Deployment requires AWS CLI v2 with Amplify Gen 3 support. Check with <code>aws amplifygen3 help</code>; if unavailable, install or update the CLI as described in the <a href="https://docs.aws.amazon.com/amplify/latest/userguide/getting-started.html" target="_blank" rel="noreferrer">Amplify deployment guide</a>.</p>{command('Deploy Amplify preview', deployCommand)}</>}<p className="copy-message" role="status">{copyMessage}</p>
+            {selected.ssoStartUrl ? (selected.ssoRegion ? command('SSO login & identity', ssoCommand) : <p className="inline-note">Set the Identity Center region in the config generator before using SSO.</p>) : canUseAwsLogin ? <><p className="inline-note">Console sign-in requires AWS CLI 2.32.0 or later and the appropriate permissions.</p>{command('AWS login & identity', `aws login --profile ${selected.name} && aws sts get-caller-identity --profile ${selected.name}`)}</> : <p className="inline-note">Configure credentials for this profile using your authentication method before checking its identity.</p>}
+            {!selected.ssoStartUrl && !canUseAwsLogin && command('Check identity', `aws sts get-caller-identity --profile ${selected.name}`)}
+            {canDeploy && <><p className="inline-note">Deployment requires AWS CLI v2 with Amplify Gen 3 support. Check with <code>aws amplifygen3 help</code>; if unavailable, install or update the CLI as described in the <a href="https://docs.aws.amazon.com/amplify/latest/userguide/deploy-with-ai-agents.html" target="_blank" rel="noreferrer">Amplify deployment guide</a>.</p>{command('Deploy Amplify preview', deployCommand)}</>}<p className="copy-message" role="status">{copyMessage}</p>
           </section>
         </div>}
         {tab === 'config' && <div className="columns">

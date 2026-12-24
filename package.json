@@ -9,7 +9,7 @@
     "lint": "oxlint",
     "test": "npm run test:build && node --test",
     "preview": "vite preview",
-    "test:build": "tsc --ignoreConfig --module NodeNext --moduleResolution NodeNext --target ES2022 --outDir .tmp-test src/ssoConfig.ts"
+    "test:build": "tsc --ignoreConfig --module NodeNext --moduleResolution NodeNext --target ES2022 --outDir .tmp-test src/ssoConfig.ts src/profileActions.ts"
   },
   "dependencies": {
     "react": "^19.3.1",
