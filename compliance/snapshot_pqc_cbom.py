@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -56,8 +57,17 @@ def snapshot(source: Path, evidence_root: Path, output_dir: Path) -> dict:
     raw = source.read_bytes()
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
                       parse_constant=_reject_constant)
-    if not isinstance(data, dict) or not isinstance(data.get("components"), list):
-        raise ValueError("CBOM must be an object with a components array")
+    if not isinstance(data, dict):
+        raise ValueError("CBOM must be an object")
+    components = data.get("components", [])
+    if not isinstance(components, list):
+        raise ValueError("CBOM components must be an array")
+    metadata = data.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise ValueError("CBOM metadata must be an object")
+    subject = metadata.get("component") if isinstance(metadata, dict) else None
+    if subject is not None and not isinstance(subject, dict):
+        raise ValueError("CBOM metadata.component must be an object")
     root = evidence_root.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("Evidence root must be a directory")
@@ -66,7 +76,8 @@ def snapshot(source: Path, evidence_root: Path, output_dir: Path) -> dict:
         raise ValueError("Output directory cannot be a symbolic link")
 
     evidence_entries = []
-    for component in _components(data["components"]):
+    roots = ([subject] if subject is not None else []) + components
+    for component in _components(roots):
         if component.get("type") != "cryptographic-asset":
             continue
         properties = component.get("properties", [])
@@ -99,9 +110,12 @@ def snapshot(source: Path, evidence_root: Path, output_dir: Path) -> dict:
 
         # Name the snapshot by its verified contents, not by an untrusted source path.
         expected = props.get("pqc:evidence-sha256", {}).get("value")
-        if not isinstance(expected, str) or len(expected) != 64:
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise ValueError("Every referenced evidence file requires a SHA-256 digest")
-        destination_name = f"evidence_{expected.lower()}.bin"
+        source_actual = _file_sha256(source_path)
+        if source_actual != expected:
+            raise ValueError("Evidence contents do not match the CBOM SHA-256")
+        destination_name = f"evidence_{expected}.bin"
         destination = output_dir / destination_name
         if destination.is_symlink() or (destination.exists() and not destination.is_file()):
             raise ValueError("Evidence snapshot destination must be a regular file")
@@ -109,7 +123,7 @@ def snapshot(source: Path, evidence_root: Path, output_dir: Path) -> dict:
             actual = _file_sha256(destination)
         else:
             actual = _stream_copy(source_path, destination)
-        if actual != expected.lower():
+        if actual != expected:
             raise ValueError("Evidence contents do not match the CBOM SHA-256")
         evidence_prop["value"] = destination_name
         evidence_entries.append({

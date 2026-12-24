@@ -25,6 +25,17 @@ EXPECTED_VECTOR_FAMILIES = {
     "ML-DSA-sigGen-FIPS204",
     "ML-DSA-sigVer-FIPS204",
 }
+ML_KEM_PARAMETER_SETS = {"ML-KEM-512", "ML-KEM-768", "ML-KEM-1024"}
+ML_KEM_ENCAP_DECAP_PROFILE = {
+    (parameter_set, function)
+    for parameter_set in ML_KEM_PARAMETER_SETS
+    for function in {
+        "encapsulation",
+        "decapsulation",
+        "encapsulationKeyCheck",
+        "decapsulationKeyCheck",
+    }
+}
 PINNED_VECTOR_DIGESTS: dict[str, str] = {}
 
 
@@ -204,6 +215,27 @@ def _expected_boolean(expected: dict[str, Any]) -> bool:
     return value
 
 
+def _validate_ml_kem_encap_decap_profile(prompt: dict[str, Any]) -> None:
+    observed: set[tuple[str, str]] = set()
+    for group in prompt.get("testGroups", []):
+        parameter_set = group.get("parameterSet")
+        function = group.get("function")
+        if (parameter_set, function) not in ML_KEM_ENCAP_DECAP_PROFILE:
+            pytest.fail(
+                f"Unsupported ML-KEM encap/decap profile entry: "
+                f"{parameter_set!r}/{function!r}")
+        if not _test_nodes(group):
+            pytest.fail(
+                f"Empty ML-KEM encap/decap group: {parameter_set}/{function}")
+        observed.add((parameter_set, function))
+    missing = ML_KEM_ENCAP_DECAP_PROFILE - observed
+    if missing:
+        pytest.fail(
+            "Incomplete ML-KEM encap/decap corpus profile; missing "
+            + ", ".join(f"{parameter_set}/{function}"
+                        for parameter_set, function in sorted(missing)))
+
+
 def replay_ml_kem_keygen(adapter: PQCAdapter) -> list[EvidenceRecord]:
     prompt, expected, _ = load_acvp_pair("ML-KEM-keyGen-FIPS203")
     exp_index = index_expected(expected)
@@ -215,21 +247,19 @@ def replay_ml_kem_keygen(adapter: PQCAdapter) -> list[EvidenceRecord]:
         tg_id = group["tgId"]
         param_set = group["parameterSet"]
         key_format = group.get("keyFormat")
+        supported_key_format = "keyFormat" not in group or key_format == "seed"
         for test in _test_nodes(group):
             tc_id = test["tcId"]
             exp = exp_index[(tg_id, tc_id)]
             mismatched: list[str] = []
             detail = ""
             try:
-                if key_format == "seed" and "d" in test and "z" in test:
+                if supported_key_format and "d" in test and "z" in test:
                     ek, dk = adapter.ml_kem_keygen_internal(
                         param_set, bytes.fromhex(test["d"]), bytes.fromhex(test["z"]))
-                elif key_format == "seed":
-                    if "d" not in test or "z" not in test:
-                        mismatched.append("d/z")
-                    else:
-                        ek, dk = adapter.ml_kem_keygen_internal(
-                            param_set, bytes.fromhex(test["d"]), bytes.fromhex(test["z"]))
+                elif supported_key_format:
+                    mismatched.append("d/z")
+                    detail = "Missing keygen seed material"
                 else:
                     mismatched.append("keyFormat/d/z")
                     detail = f"Unsupported keyFormat: {key_format}"
@@ -250,6 +280,7 @@ def replay_ml_kem_keygen(adapter: PQCAdapter) -> list[EvidenceRecord]:
 
 def replay_ml_kem_encap_decap(adapter: PQCAdapter) -> list[EvidenceRecord]:
     prompt, expected, _ = load_acvp_pair("ML-KEM-encapDecap-FIPS203")
+    _validate_ml_kem_encap_decap_profile(prompt)
     exp_index = index_expected(expected)
     prompt_cases = prompt_index(prompt)
     if prompt_cases != set(exp_index):

@@ -52,10 +52,10 @@ def build_pinned_schemas(sbom_path: Path, out_csv: Path, out_json: Path) -> list
             name = prop.get("name")
             if not isinstance(name, str) or not name:
                 raise ValueError("CycloneDX component property requires a nonempty name")
-            if "value" not in prop:
-                raise ValueError("CycloneDX component property requires a value")
             if name not in ("mcp.server_id", "mcp.schema_hash_sha256"):
                 continue
+            if "value" not in prop:
+                raise ValueError("MCP component property requires a value")
             if name in props:
                 raise ValueError("Duplicate component property")
             props[name] = prop["value"]

@@ -34,6 +34,9 @@ command -v "$PYTHON" >/dev/null 2>&1 || {
   print -u2 "ERROR: Python interpreter not found: $PYTHON"
   exit 1
 }
+if [[ "$PYTHON" == */* ]]; then
+  [[ "$PYTHON" == /* ]] || PYTHON="$PWD/$PYTHON"
+fi
 if ! "$PYTHON" -c 'import re,sys; s=sys.argv[1]; raise SystemExit(0 if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", s) and s not in {".",".."} else 1)' \
     "$RUN_ID"; then
   print -u2 "ERROR: PQC_RUN_ID must be a simple filename-safe identifier"
@@ -74,11 +77,12 @@ not_run() {
 
 CBOM_INPUT="${PQC_CBOM_PATH:-$COMPLIANCE/pqc_cbom_v1.json}"
 OSCAL_SOURCE="$PQC_DIR/pqc_testing_oscal_component.json"
+OSCAL_SNAPSHOT="$OUT_DIR/pqc_testing_oscal_component.json"
 [[ -f "$CBOM_INPUT" ]] || {
   print -u2 "ERROR: CBOM not found: $CBOM_INPUT"
   exit 1
 }
-cp "$OSCAL_SOURCE" "$OUT_DIR/pqc_testing_oscal_component.json"
+cp "$OSCAL_SOURCE" "$OSCAL_SNAPSHOT"
 
 run_step "CBOM_SNAPSHOT" "cbom_snapshot.log" "$PYTHON" \
   "$COMPLIANCE/snapshot_pqc_cbom.py" \
@@ -105,20 +109,21 @@ run_step "CBOM_TESTS" "cbom_tests.log" "$PYTHON" -m unittest discover \
   -s "$COMPLIANCE" -p 'test_*.py' -v
 
 run_step "MCP_TESTS" "mcp_tests.log" "$PYTHON" -m unittest discover \
-  -s "$ROOT/mcp-siem-bundle" -p 'test_mcp_siem_failure_modes.py' -v
+  -s "$ROOT/mcp-siem-bundle" -p 'test_*.py' -v
 
 if "$PYTHON" -c 'import pytest' >/dev/null 2>&1; then
   run_step "PQC_FIXTURE_TESTS" "pqc_fixture_tests.log" "$PYTHON" -m pytest -v \
-    "$PQC_DIR/test_pqc_acvp_fixtures.py"
+    "$PQC_DIR/test_pqc_acvp_fixtures.py" "$PQC_DIR/test_pqc_tls_probe.py"
 else
   not_run "PQC_FIXTURE_TESTS" "pytest is not installed in the selected Python environment"
 fi
 
 if command -v oscal-cli >/dev/null 2>&1; then
-  run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli validate "$OSCAL_SOURCE"
+  run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli validate "$OSCAL_SNAPSHOT"
 else
   not_run "OSCAL_SCHEMA" "oscal-cli is unavailable; JSON parsing is not OSCAL schema validation"
-  "$PYTHON" -m json.tool "$OSCAL_SOURCE" >"$OUT_DIR/oscal_json_syntax.log" 2>&1
+  run_step "OSCAL_JSON_SYNTAX" "oscal_json_syntax.log" \
+    "$PYTHON" -m json.tool "$OSCAL_SNAPSHOT"
 fi
 
 if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
@@ -132,9 +137,11 @@ if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
     mark "ACVP_REAL" "FAIL" "PQC_ACVP_TEST_TARGET does not exist"
     print -u2 "FAIL ACVP_REAL: vector root, pin manifest or test target not found"
   else
+    ACVP_ROOT_ABS="${ACVP_ROOT:A}"
+    ACVP_PIN_MANIFEST_ABS="${ACVP_PIN_MANIFEST:A}"
     ACVP_TARGET="${PQC_ACVP_TEST_TARGET:A}"
     if (cd "${ACVP_TARGET:h}" &&
-        ACVP_ROOT="${ACVP_ROOT:A}" ACVP_PIN_MANIFEST="${ACVP_PIN_MANIFEST:A}" \
+        ACVP_ROOT="$ACVP_ROOT_ABS" ACVP_PIN_MANIFEST="$ACVP_PIN_MANIFEST_ABS" \
           ACVP_PIN_REPORT="$OUT_DIR/acvp_vector_digests.json" \
           "$PYTHON" -m pytest -v --junitxml="$OUT_DIR/junit-acvp.xml" \
           "$ACVP_TARGET") >"$OUT_DIR/acvp_tests.log" 2>&1; then

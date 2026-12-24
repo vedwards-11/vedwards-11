@@ -50,22 +50,21 @@ def write_fixture(root: Path, folder: str, prompt: dict, expected: dict) -> tupl
     }, target
 
 
+def repin(acvp_root: Path, folder: str) -> None:
+    manifest = json.loads(acvp.PIN_MANIFEST.read_text())
+    for name in ("prompt.json", "expectedResults.json"):
+        path = acvp_root / folder / name
+        manifest["files"][str(path.resolve())] = hashlib.sha256(path.read_bytes()).hexdigest()
+    acvp.PIN_MANIFEST.write_text(json.dumps(manifest))
+
+
 @pytest.fixture
 def pinned_acvp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(acvp, "ACVP_ROOT", tmp_path)
     monkeypatch.setattr(acvp, "PIN_MANIFEST", None)
     acvp.PINNED_VECTOR_DIGESTS.clear()
     root = tmp_path
-    pins = {}
     pin_data = {}
-    km_folder = "ML-KEM-encapDecap-FIPS203"
-    prompt = {"testGroups": [{"tgId": 1, "function": "encapsulationKeyCheck",
-                              "parameterSet": "ML-KEM-768",
-                              "tests": [{"tcId": 1, "ek": "00"}]}]}
-    expected = {"testGroups": [{"tgId": 1, "tests": [{"tcId": 1, "testPassed": True}]}]}
-    km_pins, _ = write_fixture(root, km_folder, prompt, expected)
-    pins.update(km_pins)
-    pin_data.update({str(path): digest for path, digest in km_pins.items()})
 
     dsa_folder = "ML-DSA-sigGen-FIPS204"
     prompt = {"testGroups": [{"tgId": 2, "parameterSet": "ML-DSA-44",
@@ -73,7 +72,6 @@ def pinned_acvp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                               "tests": [{"tcId": 2, "sk": "00", "message": "00"}]}]}
     expected = {"testGroups": [{"tgId": 2, "tests": [{"tcId": 2, "signature": "7369676e6174757265"}]}]}
     dsa_pins, _ = write_fixture(root, dsa_folder, prompt, expected)
-    pins.update(dsa_pins)
     pin_data.update(dsa_pins)
 
     ver_folder = "ML-DSA-sigVer-FIPS204"
@@ -92,6 +90,38 @@ def pinned_acvp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                                                         "ek": "656b", "dk": "646b"}]}]}
     km_key_pins, _ = write_fixture(root, km_key_folder, prompt, expected)
     pin_data.update(km_key_pins)
+
+    operations = {
+        "encapsulation": (
+            {"ek": "00", "m": "00"}, {"c": "6374", "k": "7373"}),
+        "decapsulation": (
+            {"dk": "00", "c": "00"}, {"k": "7373"}),
+        "encapsulationKeyCheck": (
+            {"ek": "00"}, {"testPassed": True}),
+        "decapsulationKeyCheck": (
+            {"dk": "00"}, {"testPassed": True}),
+    }
+    groups = []
+    expected_groups = []
+    case_id = 20
+    for parameter_set in sorted(acvp.ML_KEM_PARAMETER_SETS):
+        for function, (test_values, expected_values) in operations.items():
+            groups.append({
+                "tgId": case_id,
+                "function": function,
+                "parameterSet": parameter_set,
+                "tests": [{"tcId": case_id, **test_values}],
+            })
+            expected_groups.append({
+                "tgId": case_id,
+                "tests": [{"tcId": case_id, **expected_values}],
+            })
+            case_id += 1
+    prompt = {"testGroups": groups}
+    expected = {"testGroups": expected_groups}
+    km_folder = "ML-KEM-encapDecap-FIPS203"
+    km_pins, _ = write_fixture(root, km_folder, prompt, expected)
+    pin_data.update(km_pins)
 
     dsa_key_folder = "ML-DSA-keyGen-FIPS204"
     prompt = {"testGroups": [{"tgId": 12, "parameterSet": "ML-DSA-44",
@@ -133,19 +163,12 @@ def test_missing_vector_fails(pinned_acvp):
 
 def test_unsupported_function_is_failure(pinned_acvp):
     prompt_path = pinned_acvp / "ML-KEM-encapDecap-FIPS203" / "prompt.json"
-    expected_path = pinned_acvp / "ML-KEM-encapDecap-FIPS203" / "expectedResults.json"
     prompt = json.loads(prompt_path.read_text())
     prompt["testGroups"][0]["function"] = "futureFunction"
     prompt_path.write_text(json.dumps(prompt))
-    expected = json.loads(expected_path.read_text())
-    manifest = json.loads(acvp.PIN_MANIFEST.read_text())
-    for path_key in (str(prompt_path.resolve()), str(expected_path.resolve())):
-        manifest["files"][path_key] = hashlib.sha256(Path(path_key).read_bytes()).hexdigest()
-    acvp.PIN_MANIFEST.write_text(json.dumps(manifest))
-    records = acvp.replay_ml_kem_encap_decap(PassingAdapter())
-    assert records[0].status == "FAIL"
-    with pytest.raises(AssertionError):
-        acvp.assert_zero_drift(records)
+    repin(pinned_acvp, "ML-KEM-encapDecap-FIPS203")
+    with pytest.raises(pytest.fail.Exception, match="Unsupported ML-KEM encap/decap profile"):
+        acvp.replay_ml_kem_encap_decap(PassingAdapter())
 
 
 def test_adapter_exception_is_failure(pinned_acvp):
@@ -154,8 +177,60 @@ def test_adapter_exception_is_failure(pinned_acvp):
             raise RuntimeError("adapter unavailable")
 
     records = acvp.replay_ml_kem_encap_decap(Broken())
+    failed = [record for record in records if record.mismatched_fields == ["exception"]]
+    assert len(failed) == 3
+
+
+def test_keygen_without_key_format_accepts_d_and_z(pinned_acvp):
+    folder = "ML-KEM-keyGen-FIPS203"
+    prompt_path = pinned_acvp / folder / "prompt.json"
+    prompt = json.loads(prompt_path.read_text())
+    prompt["testGroups"][0].pop("keyFormat")
+    prompt_path.write_text(json.dumps(prompt))
+    repin(pinned_acvp, folder)
+
+    acvp.assert_zero_drift(acvp.replay_ml_kem_keygen(PassingAdapter()))
+
+
+def test_keygen_rejects_unknown_explicit_key_format(pinned_acvp):
+    folder = "ML-KEM-keyGen-FIPS203"
+    prompt_path = pinned_acvp / folder / "prompt.json"
+    prompt = json.loads(prompt_path.read_text())
+    prompt["testGroups"][0]["keyFormat"] = "futureFormat"
+    prompt_path.write_text(json.dumps(prompt))
+    repin(pinned_acvp, folder)
+
+    records = acvp.replay_ml_kem_keygen(PassingAdapter())
     assert records[0].status == "FAIL"
-    assert records[0].mismatched_fields == ["exception"]
+    assert records[0].detail == "Unsupported keyFormat: futureFormat"
+
+
+def test_keygen_rejects_explicit_null_key_format(pinned_acvp):
+    folder = "ML-KEM-keyGen-FIPS203"
+    prompt_path = pinned_acvp / folder / "prompt.json"
+    prompt = json.loads(prompt_path.read_text())
+    prompt["testGroups"][0]["keyFormat"] = None
+    prompt_path.write_text(json.dumps(prompt))
+    repin(pinned_acvp, folder)
+
+    records = acvp.replay_ml_kem_keygen(PassingAdapter())
+    assert records[0].status == "FAIL"
+    assert records[0].detail == "Unsupported keyFormat: None"
+
+
+def test_encap_decap_requires_complete_approved_profile(pinned_acvp):
+    folder = "ML-KEM-encapDecap-FIPS203"
+    prompt_path = pinned_acvp / folder / "prompt.json"
+    prompt = json.loads(prompt_path.read_text())
+    prompt["testGroups"] = [
+        group for group in prompt["testGroups"]
+        if group["function"] in {"encapsulationKeyCheck", "decapsulationKeyCheck"}
+    ]
+    prompt_path.write_text(json.dumps(prompt))
+    repin(pinned_acvp, folder)
+
+    with pytest.raises(pytest.fail.Exception, match="Incomplete ML-KEM encap/decap corpus profile"):
+        acvp.replay_ml_kem_encap_decap(PassingAdapter())
 
 
 def test_pin_report_records_every_family(pinned_acvp, monkeypatch):

@@ -49,6 +49,18 @@ class TargetedReviewTests(unittest.TestCase):
             sbom, self.root / "pins.csv", self.root / "pins.json")
         self.assertEqual([row["server_id"] for row in rows], ["nested-mcp"])
 
+    def test_unrelated_property_without_value_is_allowed(self):
+        sbom = self.root / "sbom.json"
+        component = self.component("mcp")
+        component["properties"].append({"name": "unrelated"})
+        sbom.write_text(json.dumps({
+            "bomFormat": "CycloneDX",
+            "components": [component],
+        }))
+        rows = build_pinned_schemas(
+            sbom, self.root / "pins.csv", self.root / "pins.json")
+        self.assertEqual([row["server_id"] for row in rows], ["mcp"])
+
     def test_duplicate_mcp_property_is_rejected(self):
         sbom = self.root / "sbom.json"
         component = self.component("mcp")

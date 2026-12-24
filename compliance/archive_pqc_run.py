@@ -16,20 +16,34 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from write_pqc_run_status import REQUIRED
+
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}\Z")
 ACCOUNT = re.compile(r"[0-9]{12}\Z")
 ACK = "I_ACCEPT_IRREVERSIBLE_COMPLIANCE"
 
 
 def aws_json(profile: str, region: str, *args: str) -> dict:
-    proc = subprocess.run(
-        ["aws", "--profile", profile, "--region", region, "--no-cli-pager",
-         *args, "--output", "json"],
-        check=True, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(
+            ["aws", "--profile", profile, "--region", region, "--no-cli-pager",
+             *args, "--output", "json"],
+            check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        detail = _exception_detail(exc)
+        raise ValueError(f"AWS CLI failed: {detail}") from exc
     value = json.loads(proc.stdout)
     if not isinstance(value, dict):
         raise ValueError("Unexpected AWS CLI response")
     return value
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def read_manifest(run_dir: Path) -> list[Path]:
@@ -50,7 +64,7 @@ def read_manifest(run_dir: Path) -> list[Path]:
     if set(listed) != {path.name for path in actual_files}:
         raise ValueError("Manifest does not cover exactly the evidence files")
     for path in actual_files:
-        if hashlib.sha256(path.read_bytes()).hexdigest() != listed[path.name]:
+        if sha256_file(path) != listed[path.name]:
             raise ValueError(f"Evidence checksum mismatch: {path.name}")
     return sorted(actual_files, key=lambda item: item.name)
 
@@ -62,6 +76,16 @@ def _utc_z(value: str) -> datetime:
     if result.tzinfo is None:
         raise ValueError("Retention timestamp requires a timezone")
     return result.astimezone(timezone.utc)
+
+
+def _exception_detail(exc: BaseException) -> str:
+    if isinstance(exc, subprocess.CalledProcessError):
+        stderr = exc.stderr
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        if isinstance(stderr, str) and stderr.strip():
+            return stderr.strip()
+    return str(exc) or exc.__class__.__name__
 
 
 def archive(args: argparse.Namespace) -> None:
@@ -88,7 +112,10 @@ def _archive_snapshot(args: argparse.Namespace, run_dir: Path) -> None:
     status = json.loads((run_dir / "pqc_finalization_status.json").read_text(encoding="utf-8"))
     if status.get("finalizable") is not True:
         raise ValueError("Verification gates are incomplete; archive is refused")
-    for gate in status.get("required_gates", []):
+    required_gates = status.get("required_gates")
+    if required_gates != list(REQUIRED):
+        raise ValueError("Required-gate status does not match the canonical PQC gate contract")
+    for gate in REQUIRED:
         if status.get("checks", {}).get(gate, {}).get("status") != "PASS":
             raise ValueError(f"Required gate is not PASS: {gate}")
     payload = read_manifest(run_dir)
@@ -185,8 +212,11 @@ def _archive_snapshot(args: argparse.Namespace, run_dir: Path) -> None:
                 archive_file.add(path, arcname=path.name, recursive=False)
             archive_file.add(run_dir / "pqc_verification_suite.sha256",
                              arcname="pqc_verification_suite.sha256", recursive=False)
-        checksum_raw = hashlib.sha256(temp_path.read_bytes()).digest()
-        checksum = base64.b64encode(checksum_raw).decode("ascii")
+        digest = hashlib.sha256()
+        with temp_path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        checksum = base64.b64encode(digest.digest()).decode("ascii")
         key = f"{args.prefix.rstrip('/')}/{args.run_id}/pqc-evidence.tar.gz"
         state["objects"].append({"key": key, "version_id": None,
                                  "sha256_base64": checksum, "verified": False,
@@ -241,7 +271,12 @@ def main() -> int:
         archive(args)
     except (OSError, ValueError, KeyError, json.JSONDecodeError,
             subprocess.CalledProcessError, tarfile.TarError) as exc:
-        parser.exit(2, f"Archive failed ({type(exc).__name__}); inspect the receipt and remote versions.\n")
+        detail = _exception_detail(exc)
+        parser.exit(
+            2,
+            f"Archive failed ({type(exc).__name__}: {detail}); "
+            "inspect the receipt and remote versions.\n",
+        )
     return 0
 
 

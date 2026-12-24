@@ -10,7 +10,7 @@ Install only pytest locally, set the ACVP JSON corpus and provide an exact pin
 manifest:
 
 ```zsh
-python3 -m pytest -v test_pqc_acvp_fixtures.py
+python3 -m pytest -v test_pqc_acvp_fixtures.py test_pqc_tls_probe.py
 ```
 
 The harness file `test_pqc_acvp_replay.py` is for an integration repository that
@@ -36,11 +36,18 @@ exceptions, byte mismatches and digest changes produce FAIL. An adapter fixture
 must wrap the application's production serialization and cryptographic API; the
 library below is not tested merely by running the harness.
 
+The ML-KEM encap/decap family must include encapsulation, decapsulation,
+encapsulation-key-check and decapsulation-key-check vectors for each of
+ML-KEM-512, ML-KEM-768 and ML-KEM-1024. The replay rejects an incomplete
+parameter-set/operation profile before accepting the family.
+
 ML-KEM keygen seed format `d || z` is implemented for
 decapsulation tests, while expanded `dk` is also accepted. The adapter must not
 silently derive a key unless the vector explicitly names `d/z` or a supported
-ACVP keyFormat. ML-DSA external signature interfaces are reported as unsupported
-rather than silently skipped. Deterministic vectors use `rnd=None` with
+ACVP keyFormat. A missing `keyFormat` is accepted only when both `d` and `z`
+are supplied; unknown explicit formats fail. ML-DSA external signature
+interfaces are reported as unsupported rather than silently skipped.
+Deterministic vectors use `rnd=None` with
 `deterministic=true`; non-deterministic vectors require a vector `rnd`.
 
 ML-KEM and ML-DSA key-generation replay is included for NIST seed formats.
@@ -66,6 +73,11 @@ X25519MLKEM768 handshakes and preserves each OpenSSL transcript. Requiring both
 negotiations to report the exact group prevents a classical default handshake
 from being mislabeled as deployed hybrid TLS. The probe does not test a real
 downgrade attack or prove that other clients cannot downgrade.
+
+Each handshake has a 30-second default deadline, configurable with
+`PQC_TLS_TIMEOUT_SECONDS` from 1 to 300 seconds. Transcript files are retained
+in `PQC_PROBE_LOG_DIR` when set; standalone runs create and report a persistent
+`pqc-probe.*` directory in the current working directory.
 
 CloudTrail TLS fields are not a portable key-exchange inventory and may be absent
 or unverifiable. The optional audit script reports only explicit non-PQ

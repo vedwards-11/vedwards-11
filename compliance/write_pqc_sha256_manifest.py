@@ -8,6 +8,14 @@ from pathlib import Path
 NAME = re.compile(r"[A-Za-z0-9._-]+\Z")
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def main(directory: Path) -> int:
     directory = directory.resolve(strict=True)
     paths = sorted(directory.iterdir(), key=lambda p: p.name)
@@ -19,7 +27,7 @@ def main(directory: Path) -> int:
         if not NAME.fullmatch(path.name) or path.is_symlink() or not path.is_file():
             print(f"Refusing non-regular or unsafe evidence entry: {path.name}", file=sys.stderr)
             return 2
-        rows.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+        rows.append(f"{sha256_file(path)}  {path.name}\n")
     if not rows:
         print("No evidence files to manifest", file=sys.stderr)
         return 2

@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Any
 
 ALGORITHMS = {
-    "ML-KEM-768": ("kem", "768", "2.16.840.1.101.3.4.4.2"),
-    "ML-KEM-1024": ("kem", "1024", "2.16.840.1.101.3.4.4.3"),
-    "ML-DSA-65": ("signature", "65", "2.16.840.1.101.3.4.3.18"),
-    "ML-DSA-87": ("signature", "87", "2.16.840.1.101.3.4.3.19"),
-    "X25519MLKEM768": ("combiner", "X25519MLKEM768", None),
+    "ML-KEM-768": ("kem", "768", "2.16.840.1.101.3.4.4.2", 3),
+    "ML-KEM-1024": ("kem", "1024", "2.16.840.1.101.3.4.4.3", 5),
+    "ML-DSA-65": ("signature", "65", "2.16.840.1.101.3.4.3.18", 3),
+    "ML-DSA-87": ("signature", "87", "2.16.840.1.101.3.4.3.19", 5),
+    "X25519MLKEM768": ("combiner", "X25519MLKEM768", None, 3),
 }
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 REQUIRED_DEFAULT = ("ML-KEM-768", "ML-DSA-65", "X25519MLKEM768")
@@ -35,6 +35,14 @@ def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _reject_constant(value: str) -> None:
     raise ValueError(f"non-standard JSON constant: {value}")
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _all_components(components: Any):
@@ -90,7 +98,14 @@ def validate_cbom(path: Path, *, production: bool = False,
     if production and root_props.get("pqc:evidence-class") != "production-observed":
         failures.append("Production mode requires metadata pqc:evidence-class=production-observed")
     try:
-        components = list(_all_components(data.get("components", [])))
+        component_roots = []
+        if isinstance(meta_component, dict):
+            component_roots.append(meta_component)
+        top_components = data.get("components", [])
+        if not isinstance(top_components, list):
+            raise ValueError("components must be an array")
+        component_roots.extend(top_components)
+        components = list(_all_components(component_roots))
     except ValueError as exc:
         components = []
         failures.append(str(exc))
@@ -147,7 +162,7 @@ def validate_cbom(path: Path, *, production: bool = False,
                     failures.append(f"{name}: evidence file must exist beneath the evidence root")
                 else:
                     try:
-                        evidence_digest = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+                        evidence_digest = _file_sha256(evidence_path)
                     except OSError:
                         failures.append(f"{name}: production evidence file is unreadable")
                         evidence_digest = None
@@ -159,14 +174,19 @@ def validate_cbom(path: Path, *, production: bool = False,
         if not isinstance(crypto, dict) or crypto.get("assetType") != "algorithm" or not isinstance(alg_props, dict):
             failures.append(f"{name}: algorithm cryptoProperties are required")
             continue
-        primitive, parameter_set, oid = policy
+        primitive, parameter_set, oid, expected_qlevel = policy
         if alg_props.get("primitive") != primitive:
             failures.append(f"{name}: primitive does not match approved algorithm policy")
         if alg_props.get("parameterSetIdentifier") != parameter_set:
             failures.append(f"{name}: parameterSetIdentifier does not match approved algorithm policy")
         qlevel = alg_props.get("nistQuantumSecurityLevel")
-        if type(qlevel) is not int or qlevel < 3 or qlevel > 6:
-            failures.append(f"{name}: nistQuantumSecurityLevel must be integer 3..6")
+        if type(qlevel) is not int:
+            failures.append(f"{name}: nistQuantumSecurityLevel must be an integer")
+        elif qlevel != expected_qlevel:
+            failures.append(
+                f"{name}: nistQuantumSecurityLevel must be {expected_qlevel} "
+                "for the approved algorithm"
+            )
         classical = alg_props.get("classicalSecurityLevel")
         if type(classical) is not int or classical < 1:
             failures.append(f"{name}: classicalSecurityLevel must be a positive integer")
@@ -180,7 +200,7 @@ def validate_cbom(path: Path, *, production: bool = False,
         failures.append("Required cryptographic assets missing: " + ", ".join(missing))
     return {
         "passed": not failures,
-        "production_evidence": has_production_evidence and not failures,
+        "production_evidence": production and has_production_evidence and not failures,
         "asset_count": len(assets),
         "algorithms": sorted(observed),
         "findings": failures,

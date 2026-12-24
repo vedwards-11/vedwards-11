@@ -14,6 +14,27 @@ from typing import Any
 APPROVED_PQ_GROUPS = {"X25519MLKEM768"}
 
 
+class DuplicateJSONKeyError(ValueError):
+    pass
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise DuplicateJSONKeyError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _malformed_record() -> dict[str, bool]:
+    return {"_malformedCloudTrailEvent": True}
+
+
+def _valid_event_source(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+
 def cloudtrail_records(value: Any):
     if isinstance(value, dict):
         if "Records" in value and isinstance(value.get("Records"), list):
@@ -24,21 +45,23 @@ def cloudtrail_records(value: Any):
             for event in value["Events"]:
                 if isinstance(event, dict) and isinstance(event.get("CloudTrailEvent"), str):
                     try:
-                        yield from cloudtrail_records(json.loads(event["CloudTrailEvent"]))
-                    except json.JSONDecodeError:
-                        yield {"_malformedCloudTrailEvent": True}
+                        yield from cloudtrail_records(
+                            json.loads(event["CloudTrailEvent"], object_pairs_hook=_unique_object)
+                        )
+                    except (json.JSONDecodeError, DuplicateJSONKeyError):
+                        yield _malformed_record()
                 else:
                     yield from cloudtrail_records(event)
             return
         if "Records" in value or "Events" in value:
-            yield {"_malformedCloudTrailEvent": True}
+            yield _malformed_record()
             return
         yield value
     elif isinstance(value, list):
         for item in value:
             yield from cloudtrail_records(item)
-    elif value is not None:
-        yield {"_malformedCloudTrailEvent": True}
+    else:
+        yield _malformed_record()
 
 
 def _utc(value: str) -> datetime:
@@ -51,12 +74,19 @@ def _utc(value: str) -> datetime:
 def audit(path: Path, expected_source: str, start: datetime, end: datetime) -> dict[str, Any]:
     if start >= end:
         return {"passed": False, "error": "start must precede end"}
+    if not _valid_event_source(expected_source):
+        return {"passed": False, "error": "event source must be a non-empty string"}
     try:
         raw = path.read_bytes()
-        document = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    except (OSError, UnicodeError, json.JSONDecodeError, DuplicateJSONKeyError) as exc:
         return {"passed": False, "error": f"Cannot read CloudTrail JSON: {type(exc).__name__}"}
-    all_records = [row for row in cloudtrail_records(document) if isinstance(row, dict)]
+    all_records = [
+        row if row.get("_malformedCloudTrailEvent") is True or _valid_event_source(row.get("eventSource"))
+        else _malformed_record()
+        for row in cloudtrail_records(document)
+        if isinstance(row, dict)
+    ]
     malformed = sum(row.get("_malformedCloudTrailEvent") is True for row in all_records)
     scoped = [row for row in all_records if row.get("eventSource") == expected_source]
     pq, classical, unknown = 0, 0, 0

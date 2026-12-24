@@ -2,6 +2,12 @@
 set -euo pipefail
 
 OPENSSL_BIN="${OPENSSL_BIN:-openssl}"
+PYTHON_BIN="${PQC_PYTHON:-python3}"
+TLS_TIMEOUT="${PQC_TLS_TIMEOUT_SECONDS:-30}"
+if [[ "$TLS_TIMEOUT" != <-> ]] || (( TLS_TIMEOUT < 1 || TLS_TIMEOUT > 300 )); then
+  print -u2 "ERROR: PQC_TLS_TIMEOUT_SECONDS must be an integer from 1 to 300"
+  exit 64
+fi
 ENDPOINTS=(
   "s3.us-gov-west-1.amazonaws.com:443"
   "kms.us-gov-west-1.amazonaws.com:443"
@@ -50,6 +56,10 @@ command -v "$OPENSSL_BIN" >/dev/null 2>&1 || {
   print -u2 "ERROR: OpenSSL executable not found: $OPENSSL_BIN"
   exit 1
 }
+command -v "$PYTHON_BIN" >/dev/null 2>&1 || {
+  print -u2 "ERROR: Python executable not found: $PYTHON_BIN"
+  exit 1
+}
 
 ver_line="$("$OPENSSL_BIN" version)"
 ver="$(print -r -- "$ver_line" | awk '{print $2}')"
@@ -79,7 +89,6 @@ print "PASS: $ver_line exposes X25519MLKEM768"
 failures=0
 cloudtrail_failures=0
 print "\n=== Endpoint Default/Forced Probes ==="
-tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/pqc-probe.XXXXXX")"
 if [[ -n "${PQC_PROBE_LOG_DIR:-}" ]]; then
   logdir="${PQC_PROBE_LOG_DIR:A}"
   [[ -d "$logdir" && -w "$logdir" ]] || {
@@ -87,9 +96,9 @@ if [[ -n "${PQC_PROBE_LOG_DIR:-}" ]]; then
     exit 1
   }
 else
-  logdir="$tmpdir"
+  logdir="$(mktemp -d "${PWD:A}/pqc-probe.XXXXXX")"
 fi
-trap 'rm -rf -- "$tmpdir"' EXIT HUP INT TERM
+print "TLS transcripts retained in: $logdir"
 
 tls_args=(-tls1_3 -brief -verify_return_error)
 if [[ -n "${PQC_CA_FILE:-}" ]]; then
@@ -125,16 +134,18 @@ for target in "${ENDPOINTS[@]}"; do
   fi
 
   set +e
-  "$OPENSSL_BIN" s_client -connect "${host}:${port}" -servername "$host" \
+  "$PYTHON_BIN" "${0:A:h}/run_pqc_tls_command.py" "$TLS_TIMEOUT" "$default_log" -- \
+    "$OPENSSL_BIN" s_client -connect "${host}:${port}" -servername "$host" \
     "${tls_args[@]}" -verify_hostname "$host" \
-    </dev/null >"$default_log" 2>&1
+    </dev/null
   default_rc=$?
   set -e
 
   set +e
-  "$OPENSSL_BIN" s_client -connect "${host}:${port}" -servername "$host" \
+  "$PYTHON_BIN" "${0:A:h}/run_pqc_tls_command.py" "$TLS_TIMEOUT" "$forced_log" -- \
+    "$OPENSSL_BIN" s_client -connect "${host}:${port}" -servername "$host" \
     "${tls_args[@]}" -verify_hostname "$host" -groups X25519MLKEM768 \
-    </dev/null >"$forced_log" 2>&1
+    </dev/null
   forced_rc=$?
   set -e
 
@@ -142,6 +153,14 @@ for target in "${ENDPOINTS[@]}"; do
     tail -n1 | sed -E 's/.*: //' || true)"
   forced_group="$(grep -Eio 'Negotiated TLS1\.3 group: [^[:space:],]+' "$forced_log" |
     tail -n1 | sed -E 's/.*: //' || true)"
+  default_rc_summary="rc=${default_rc}"
+  forced_rc_summary="rc=${forced_rc}"
+  if (( default_rc == 124 )); then
+    default_rc_summary="TIMEOUT(rc=124)"
+  fi
+  if (( forced_rc == 124 )); then
+    forced_rc_summary="TIMEOUT(rc=124)"
+  fi
 
   if (( forced_rc == 0 && default_rc == 0 )) &&
      [[ "${(L)forced_group}" == "x25519mlkem768" ]] &&
@@ -150,7 +169,7 @@ for target in "${ENDPOINTS[@]}"; do
      grep -q 'Verification: OK' "$default_log"; then
     print "PASS ${target} default=${default_group} forced=${forced_group} certificate=verified"
   else
-    print "FAIL ${target} default=${default_group:-UNKNOWN}(rc=${default_rc}) forced=${forced_group:-FAILED}(rc=${forced_rc})"
+    print "FAIL ${target} default=${default_group:-UNKNOWN}(${default_rc_summary}) forced=${forced_group:-FAILED}(${forced_rc_summary})"
     print -u2 "  Inspect $default_log and $forced_log"
     (( failures += 1 ))
   fi
