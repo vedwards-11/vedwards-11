@@ -70,11 +70,34 @@ class ValidatorTests(unittest.TestCase):
         report = self.validate(chain([make_event(1, 0, tool="http_post"),
                                       make_event(2, 20, taint="web_fetch", tool="http_post")]))
         self.assertTrue(report["passed"])
+        report = self.validate(chain([make_event(1, 0, taint="web_fetch", tool="http_post")]))
+        self.assertTrue(report["passed"])
+        report = self.validate(chain([make_event(1, 0, taint="web_fetch", tool="http_post"),
+                                      make_event(2, 20, tool="http_post")]))
+        self.assertTrue(report["passed"])
 
     def test_repeated_taint_refreshes_window(self):
         report = self.validate(chain([make_event(1, 0, taint="web_fetch"),
                                      make_event(2, 50, taint="web_fetch"),
                                      make_event(3, 100, tool="tools/http_post")]))
+        self.assertIn("SIG-SIEM-EXFIL-CHAIN", self.codes(report))
+
+    def test_expiry_uses_monotonic_watermark_and_handles_max_timestamp(self):
+        # An out-of-order record must not move the expiry watermark backward.
+        report = self.validate(chain([
+            make_event(1, 100),
+            make_event(2, 0, taint="web_fetch"),
+            make_event(3, 50, tool="http_post"),
+        ]))
+        self.assertNotIn("SIG-SIEM-EXFIL-CHAIN", self.codes(report))
+
+        extreme_read = make_event(1, 0, taint="web_fetch")
+        extreme_outbound = make_event(2, 20, tool="http_post")
+        for event in (extreme_read, extreme_outbound):
+            timestamp = "9999-12-31T23:59:59Z"
+            event["timestamp_utc"] = timestamp
+            event["approval"]["timestamp_utc"] = timestamp
+        report = self.validate(chain([extreme_read, extreme_outbound]))
         self.assertIn("SIG-SIEM-EXFIL-CHAIN", self.codes(report))
 
     def test_digest_drift_and_unapproved(self):
@@ -153,6 +176,22 @@ class ValidatorTests(unittest.TestCase):
         self.input.write_text(json.dumps(events[0]).replace("Bearer", "\\u0042earer") + "\n")
         self.assertIn("SIG-SIEM-SECRET-LEAK", self.codes(
             validate_mcp_ndjson(self.input, self.manifest)))
+        escaped_key_event = make_event(1, 0)
+        escaped_key_event["request"]["password"] = "synthetic-secret-value"
+        escaped_key_event = chain([escaped_key_event])[0]
+        self.input.write_text(
+            json.dumps(escaped_key_event).replace('"password"', '"\\u0070assword"') + "\n"
+        )
+        report = validate_mcp_ndjson(self.input, self.manifest)
+        self.assertIn("SIG-SIEM-SECRET-LEAK", self.codes(report))
+
+    def test_malformed_json_still_reports_raw_secret_leaks(self):
+        self.input.write_bytes(
+            b'{"password":"synthetic-secret-value","broken":\xff\n'
+        )
+        report = validate_mcp_ndjson(self.input, self.manifest)
+        self.assertIn("SIG-SIEM-MALFORMED-JSON", self.codes(report))
+        self.assertIn("SIG-SIEM-SECRET-LEAK", self.codes(report))
 
     def test_chain_replay_and_time_order(self):
         events = chain([make_event(1, 0), make_event(2, 20)])

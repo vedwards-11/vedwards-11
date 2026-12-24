@@ -8,16 +8,54 @@ from pathlib import Path
 from mcp_jcs_audit_validator import HASH, load_pinned_manifest, strict_json
 
 
+def iter_cyclonedx_components(sbom: dict) -> list[dict]:
+    components = []
+    pending = []
+
+    metadata = sbom.get("metadata")
+    if "metadata" in sbom:
+        if not isinstance(metadata, dict):
+            raise ValueError("CycloneDX metadata must be an object")
+        if "component" in metadata:
+            pending.append(metadata["component"])
+    root_components = sbom.get("components", [])
+    if not isinstance(root_components, list):
+        raise ValueError("CycloneDX components must be an array")
+    pending.extend(reversed(root_components))
+
+    while pending:
+        component = pending.pop()
+        if not isinstance(component, dict):
+            raise ValueError("CycloneDX component entries must be objects")
+        components.append(component)
+        nested = component.get("components", [])
+        if not isinstance(nested, list):
+            raise ValueError("CycloneDX nested components must be an array")
+        pending.extend(reversed(nested))
+    return components
+
+
 def build_pinned_schemas(sbom_path: Path, out_csv: Path, out_json: Path) -> list[dict]:
     sbom = strict_json(sbom_path.read_text(encoding="utf-8"))
     if not isinstance(sbom, dict) or sbom.get("bomFormat") != "CycloneDX":
         raise ValueError("Expected a CycloneDX SBOM")
     rows = []
     seen = set()
-    for component in sbom.get("components", []):
+    for component in iter_cyclonedx_components(sbom):
         props = {}
-        for prop in component.get("properties", []):
-            name = prop["name"]
+        component_properties = component.get("properties", [])
+        if not isinstance(component_properties, list):
+            raise ValueError("CycloneDX component properties must be an array")
+        for prop in component_properties:
+            if not isinstance(prop, dict):
+                raise ValueError("CycloneDX component properties must be objects")
+            name = prop.get("name")
+            if not isinstance(name, str) or not name:
+                raise ValueError("CycloneDX component property requires a nonempty name")
+            if "value" not in prop:
+                raise ValueError("CycloneDX component property requires a value")
+            if name not in ("mcp.server_id", "mcp.schema_hash_sha256"):
+                continue
             if name in props:
                 raise ValueError("Duplicate component property")
             props[name] = prop["value"]

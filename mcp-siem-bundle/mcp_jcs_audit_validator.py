@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import heapq
 import json
 import re
 from datetime import datetime, timezone
@@ -189,6 +190,7 @@ def validate_mcp_ndjson(
     seen_ids: set[str] = set()
     last_timestamp: datetime | None = None
     tainted_reads: dict[tuple[str, str, str], tuple[datetime, int]] = {}
+    taint_expiry_heap: list[tuple[datetime, int, tuple[str, str, str]]] = []
     input_digest = hashlib.sha256()
     with ndjson_path.open("rb") as stream:
         line_no = 0
@@ -211,19 +213,26 @@ def validate_mcp_ndjson(
             if not raw.strip():
                 continue
             total += 1
+            replacement_decoded = raw.decode("utf-8", "replace")
+            leaks = set(detect_secret_leaks(replacement_decoded))
             try:
                 text = raw.decode("utf-8")
-                leaks = set(detect_secret_leaks(text))
+                leaks.update(detect_secret_leaks(text))
                 event = strict_json(text)
                 for value in _strings(event):
                     leaks.update(detect_secret_leaks(value))
-                if leaks:
-                    finding(line_no, "SECRET-LEAK", "Unredacted patterns: " + ", ".join(sorted(leaks)))
+                leaks.update(detect_secret_leaks(
+                    json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                ))
                 digest = sha256_jcs(event)
             except (UnicodeError, ValueError, RecursionError, rfc8785.CanonicalizationError):
                 unparsed += 1
                 finding(line_no, "MALFORMED-JSON", "Invalid JSON or noncanonicalizable value", "high")
+                if leaks:
+                    finding(line_no, "SECRET-LEAK", "Unredacted patterns: " + ", ".join(sorted(leaks)))
                 continue
+            if leaks:
+                finding(line_no, "SECRET-LEAK", "Unredacted patterns: " + ", ".join(sorted(leaks)))
             # Advance on every canonicalizable record, including schema-invalid records.
             previous = prev_digest
             prev_digest = digest
@@ -271,9 +280,14 @@ def validate_mcp_ndjson(
                             finding(line_no, code, "Runtime digest differs from pinned baseline")
             caller, request = event["caller"], event["request"]
             session = (caller["sub"], caller["client_id"], caller["session_id"])
-            # Expire by monotonic watermark to bound correlation state.
-            tainted_reads = {key: value for key, value in tainted_reads.items()
-                             if (last_timestamp - value[0]).total_seconds() <= 60}
+            # Expire one heap entry at a time instead of rebuilding every session.
+            while taint_expiry_heap:
+                read_timestamp, line, expired_session = taint_expiry_heap[0]
+                if (last_timestamp - read_timestamp).total_seconds() <= 60:
+                    break
+                heapq.heappop(taint_expiry_heap)
+                if tainted_reads.get(expired_session) == (read_timestamp, line):
+                    tainted_reads.pop(expired_session, None)
             prior = tainted_reads.get(session)
             tool = request["tool_name"].split(".")[-1].split("/")[-1]
             if tool in OUTBOUND_TOOLS and prior is not None:
@@ -281,8 +295,10 @@ def validate_mcp_ndjson(
                 if 0 <= delta <= 60:
                     finding(line_no, "EXFIL-CHAIN",
                             f"Untrusted read at line {prior[1]} followed by outbound/write within 60s")
-            if request["taint_source"] in TAINT_SOURCES:
+            if request["taint_source"] in TAINT_SOURCES and tool not in OUTBOUND_TOOLS:
                 tainted_reads[session] = (timestamp, line_no)
+                heapq.heappush(taint_expiry_heap,
+                               (timestamp, line_no, session))
     if not total:
         finding(0, "EMPTY-STREAM", "No audit events")
     if expected_final_hash is not None and prev_digest != expected_final_hash:
