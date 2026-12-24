@@ -26,3 +26,4 @@ node_modules
 dist
 run_all_cp4_finality.zsh
 previous-placeholder.html
+.tmp-test/
