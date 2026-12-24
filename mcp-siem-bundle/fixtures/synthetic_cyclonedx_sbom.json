@@ -1,0 +1,28 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "components": [
+    {
+      "type": "application",
+      "name": "synthetic-readonly-mcp",
+      "version": "1.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "43b19bfb270f78e62354f49618005396bddc4c08852527e0498093c133b5656d"
+        }
+      ],
+      "properties": [
+        {
+          "name": "mcp.server_id",
+          "value": "synthetic-readonly-mcp"
+        },
+        {
+          "name": "mcp.schema_hash_sha256",
+          "value": "ce3a06be7f2d243ea19e11378a80b185834ca292f032e3d8464685ff9e500f06"
+        }
+      ]
+    }
+  ]
+}

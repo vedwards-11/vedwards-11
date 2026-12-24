@@ -1,0 +1,20 @@
+title: MCP Validator Critical Security Finding
+id: 3a9e1b72-4f88-4c11-9a2d-11c4f0e9b201
+status: experimental
+description: >
+    Consume flattened validator findings, not raw invocation records.
+    The validator performs baseline comparison and ordered 60-second
+    session correlation before emitting these findings.
+logsource:
+    category: application
+    product: mcp_audit_validator
+detection:
+    selection:
+        severity: critical
+    condition: selection
+level: critical
+falsepositives:
+    - Legitimate outbound actions following untrusted reads require investigation.
+tags:
+    - attack.exfiltration
+    - attack.t1567

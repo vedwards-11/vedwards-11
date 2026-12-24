@@ -27,3 +27,6 @@ dist
 run_all_cp4_finality.zsh
 previous-placeholder.html
 .tmp-test/
+artifacts/
+__pycache__/
+.pytest_cache/
