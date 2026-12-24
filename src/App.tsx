@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { getSsoConfig } from './ssoConfig'
-import { supportsAmplifyGen3, supportsAwsLogin } from './profileActions'
+import { amplifyDeployCommand, supportsAmplifyGen3, supportsAwsLogin } from './profileActions'
 
 type ProfileStatus = 'Verified' | 'Unverified' | 'Pending Config'
 type Partition = 'Commercial' | 'GovCloud'
@@ -136,7 +136,7 @@ function App() {
   const configSnippet = getSsoConfig(selected)
   const envCommand = `export AWS_PROFILE=${selected.name} AWS_REGION=${selected.region}`
   const ssoCommand = `aws sso login --profile ${selected.name} && aws sts get-caller-identity --profile ${selected.name}`
-  const deployCommand = `npm run build && AWS_PROFILE=${selected.name} AWS_REGION=${selected.region} aws amplifygen3 deploy --prebuilt dist`
+  const deployCommand = amplifyDeployCommand(selected)
   const canUseAwsLogin = supportsAwsLogin(selected, DEFAULT_PROFILES[0])
   const canDeploy = supportsAmplifyGen3(selected, DEFAULT_PROFILES[0])
 
