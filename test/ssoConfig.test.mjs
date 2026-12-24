@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getSsoConfig } from '../src/ssoConfig.ts'
+import { getSsoConfig } from '../.tmp-test/ssoConfig.js'
 
 const profile = {
   name: 'example',
