@@ -1,0 +1,99 @@
+{
+  "component-definition": {
+    "uuid": "5e8c2f4b-6a91-4d30-9f1a-7b4d2e8c1035",
+    "metadata": {
+      "title": "NIST PQC Verification and Hybrid Transport Controls",
+      "last-modified": "2026-12-24T20:23:12Z",
+      "version": "1.0.0",
+      "oscal-version": "1.1.2",
+      "remarks": "Proposed mappings only. This artifact does not assert implemented, assessed, or inherited controls. FIPS 203/204 replay, transport probes, adversarial testing and CBOM gating require separate evidence and validation."
+    },
+    "components": [
+      {
+        "uuid": "9a1c3d72-4e55-4b18-a8c0-2f61b9d4e112",
+        "type": "validation",
+        "title": "PQC Verification Suite",
+        "description": "Evidence-producing validation suite for FIPS 203/204 replay and hybrid TLS transport. External adapters and live endpoints determine whether claims are implemented.",
+        "props": [
+          {
+            "name": "implementation-status",
+            "value": "evidence-required",
+            "ns": "https://github.com/vedwards-11/vedwards-11/pqc-verification"
+          }
+        ],
+        "control-implementations": [
+          {
+            "uuid": "3c7b901a-12f4-4c6e-9d21-88a5e0f4b201",
+            "source": "https://raw.githubusercontent.com/usnistgov/oscal-content/main/nist.gov/SP800-53/rev5/json/NIST_SP-800-53_rev5_catalog.json",
+            "description": "Proposed NIST SP 800-53 Rev. 5 mappings; validate control identifiers against the exact pinned catalog before use.",
+            "props": [
+              {
+                "name": "implementation-status",
+                "value": "proposed",
+                "ns": "https://csrc.nist.gov/ns/oscal"
+              }
+            ],
+            "implemented-requirements": [
+              {
+                "uuid": "b1f4e8c0-7a21-4102-8d9c-001122334401",
+                "control-id": "sc-13",
+                "description": "Proposed evidence gate: pinned NIST ACVP prompt/expectedResults JSON replay covering FIPS 203 ML-KEM and FIPS 204 ML-DSA must execute in the production adapter with zero mismatches and zero unsupported cases.",
+                "props": [
+                  {"name": "artifact", "value": "test_pqc_acvp_replay.py"},
+                  {"name": "gate", "value": "FAIL on mismatch, unsupported case, duplicate case, missing corpus or pin drift"}
+                ]
+              },
+              {
+                "uuid": "b1f4e8c0-7a21-4102-8d9c-001122334402",
+                "control-id": "sc-8",
+                "description": "Proposed evidence gate: OpenSSL 3.5+ default and forced X25519MLKEM768 TLS 1.3 probes must verify the deployed endpoint certificate and negotiate the requested hybrid group.",
+                "props": [
+                  {"name": "artifact", "value": "probe_pqc_tls_govcloud.zsh"},
+                  {"name": "gate", "value": "FAIL on handshake failure, certificate verification failure or absent forced-group negotiation"}
+                ]
+              },
+              {
+                "uuid": "b1f4e8c0-7a21-4102-8d9c-001122334403",
+                "control-id": "sc-12",
+                "description": "Proposed evidence gate: production-key encap/decap round trips and encapsulationKeyCheck/decapsulationKeyCheck cases must reject malformed keys and distinguish expanded dk from seed d||z representations.",
+                "props": [
+                  {"name": "artifact", "value": "test_pqc_acvp_replay.py"},
+                  {"name": "gate", "value": "FAIL on accepted malformed key or mismatched key representation"}
+                ]
+              },
+              {
+                "uuid": "b1f4e8c0-7a21-4102-8d9c-001122334404",
+                "control-id": "sa-11",
+                "description": "Proposed evidence gate only: pinned negative/adversarial cryptography vectors, deserialization fuzzing and timing regression tests must pass. This package does not currently supply those corpora or dudect evidence.",
+                "props": [
+                  {"name": "artifact", "value": "external-pinned-adversarial-suite"},
+                  {"name": "gate", "value": "EVIDENCE REQUIRED"},
+                  {"name": "implementation-status", "value": "not-supplied"}
+                ]
+              },
+              {
+                "uuid": "b1f4e8c0-7a21-4102-8d9c-001122334405",
+                "control-id": "cm-8",
+                "description": "Proposed evidence gate: approved CycloneDX CBOM inventory must include cryptographic algorithms, parameter sets, library versions, certificate chains and confidentiality lifespan, with CI rejection of unapproved drift.",
+                "props": [
+                  {"name": "artifact", "value": "external-cbom-and-ci-policy"},
+                  {"name": "gate", "value": "EVIDENCE REQUIRED"},
+                  {"name": "implementation-status", "value": "not-supplied"}
+                ]
+              },
+              {
+                "uuid": "b1f4e8c0-7a21-4102-8d9c-001122334406",
+                "control-id": "ca-8",
+                "description": "Proposed evidence gate: scheduled forced-group and malformed-ciphertext staging probes must fail closed. CloudTrail absence or missing key-exchange telemetry is not PQC evidence.",
+                "props": [
+                  {"name": "artifact", "value": "probe_pqc_tls_govcloud.zsh"},
+                  {"name": "gate", "value": "FAIL on downgrade, missing telemetry coverage or malformed-ciphertext failure"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

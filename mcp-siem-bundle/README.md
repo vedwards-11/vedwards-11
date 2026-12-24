@@ -1,5 +1,10 @@
 # MCP SIEM bundle
 
+Post-quantum verification tooling is in
+[`pqc_verification/`](pqc_verification/README.md). It includes pinned ACVP replay,
+fail-closed keygen/signature/cipher suite evidence, an OpenSSL 3.5+ TLS probe,
+and an OSCAL 1.1.2 proposed component mapping.
+
 Standalone Python 3.10+ tooling; no changes to the React application. Save these
 files to disk rather than pasting Python or YAML into an interactive shell.
 All included identities, packages, schemas and staging events are synthetic.
