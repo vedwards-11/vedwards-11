@@ -1,0 +1,29 @@
+title: MCP Validator Critical Security Finding
+id: 3a9e1b72-4f88-4c11-9a2d-11c4f0e9b201
+status: experimental
+description: >
+    Consume flattened validator findings, not raw invocation records.
+    The validator performs baseline comparison and ordered 60-second
+    session correlation before emitting these findings.
+logsource:
+    category: application
+    product: mcp_audit_validator
+detection:
+    selection:
+        code:
+            - SIG-SIEM-MCP-DRIFT
+            - SIG-SIEM-PACKAGE-DRIFT
+            - SIG-SIEM-MCP-UNAPPROVED
+            - SIG-SIEM-EXFIL-CHAIN
+            - SIG-SIEM-AUTH-BYPASS
+            - SIG-SIEM-HITL-BYPASS
+            - SIG-SIEM-CHAIN-BROKEN
+            - SIG-SIEM-SECRET-LEAK
+            - SIG-SIEM-REPLAY
+    condition: selection
+level: critical
+falsepositives:
+    - Legitimate outbound actions following untrusted reads require investigation.
+tags:
+    - attack.exfiltration
+    - attack.t1567

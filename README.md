@@ -1,5 +1,9 @@
 # React + TypeScript + Vite
 
+Standalone MCP audit validation and synthetic dry-run tooling lives in
+[`mcp-siem-bundle/`](mcp-siem-bundle/README.md). It does not deploy or archive to AWS
+unless explicitly configured and executed.
+
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
 Use Node.js 20.19 or later within the 20.x series, or 22.12 or later.
