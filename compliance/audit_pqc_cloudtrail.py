@@ -43,7 +43,10 @@ def cloudtrail_records(value: Any):
             return
         if isinstance(value.get("Events"), list):
             for event in value["Events"]:
-                if isinstance(event, dict) and isinstance(event.get("CloudTrailEvent"), str):
+                if isinstance(event, dict) and "CloudTrailEvent" in event:
+                    if not isinstance(event["CloudTrailEvent"], str):
+                        yield {"_malformedCloudTrailEvent": True}
+                        continue
                     try:
                         yield from cloudtrail_records(
                             json.loads(event["CloudTrailEvent"], object_pairs_hook=_unique_object)
