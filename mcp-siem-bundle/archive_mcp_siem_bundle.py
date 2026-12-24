@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,9 +16,48 @@ from mcp_jcs_audit_validator import parse_timestamp, validate_mcp_ndjson
 
 
 def aws_json(region: str, *args: str) -> dict:
-    result = subprocess.run(["aws", "--region", region, "--no-cli-pager", *args,
-                             "--output", "json"], check=True, capture_output=True, text=True)
-    return json.loads(result.stdout)
+    try:
+        result = subprocess.run(["aws", "--region", region, "--no-cli-pager", *args,
+                                 "--output", "json"], check=True, capture_output=True, text=True)
+        return json.loads(result.stdout)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip()
+        if detail:
+            raise ValueError(f"AWS CLI {' '.join(args[:2])} failed: {detail}") from exc
+        raise ValueError(f"AWS CLI {' '.join(args[:2])} failed") from exc
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fsync_directory(path: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    directory_fd = os.open(str(path), flags)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def save_receipt(receipt_path: Path, receipt: dict) -> None:
+    temporary = receipt_path.with_name(
+        f".{receipt_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as stream:
+            json.dump(receipt, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, receipt_path)
+        fsync_directory(receipt_path.parent)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def archive(args: argparse.Namespace) -> None:
@@ -35,7 +75,7 @@ def archive(args: argparse.Namespace) -> None:
             raise ValueError("Fresh validation and trusted checkpoint must pass before archival")
         (snapshot / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
         targets = sorted(snapshot.iterdir())
-        checksums = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in targets}
+        checksums = {p.name: sha256_file(p) for p in targets}
         (snapshot / "siem_audit_suite.sha256").write_text(
             "".join(f"{digest}  {name}\n" for name, digest in checksums.items()))
         targets.append(snapshot / "siem_audit_suite.sha256")
@@ -66,42 +106,41 @@ def archive(args: argparse.Namespace) -> None:
                    "region": args.region, "objects": []}
         # Persist each result immediately, including partial success on failure.
         with args.receipt.open("x", encoding="utf-8") as receipt_stream:
-            def save() -> None:
-                receipt_stream.seek(0)
-                json.dump(receipt, receipt_stream, indent=2)
-                receipt_stream.write("\n")
-                receipt_stream.truncate()
-                receipt_stream.flush()
-                os.fsync(receipt_stream.fileno())
-            save()
-            for path in targets:
-                checksum = base64.b64encode(hashlib.sha256(path.read_bytes()).digest()).decode()
-                key = args.prefix.rstrip("/") + "/" + path.name
-                uploaded = aws_json(args.region, "s3api", "put-object", *common,
-                                    "--key", key, "--body", str(path),
-                                    "--if-none-match", "*", "--checksum-sha256", checksum,
-                                    "--object-lock-mode", "COMPLIANCE",
-                                    "--object-lock-retain-until-date", args.retention_until)
-                version = uploaded.get("VersionId")
-                item = {"key": key, "version_id": version, "checksum_sha256": checksum,
-                        "verified": False}
-                receipt["objects"].append(item)
-                save()
-                if not version:
-                    raise ValueError("Upload returned no version ID")
-                head = aws_json(args.region, "s3api", "head-object", *common,
-                                "--key", key, "--version-id", version,
-                                "--checksum-mode", "ENABLED")
-                actual_retention = datetime.fromisoformat(
-                    head.get("ObjectLockRetainUntilDate", "").replace("Z", "+00:00"))
-                if (head.get("ChecksumSHA256") != checksum
-                        or head.get("ObjectLockMode") != "COMPLIANCE"
-                        or actual_retention != retention or head.get("ContentLength") != path.stat().st_size):
-                    raise ValueError("Version-specific checksum or retention verification failed")
-                item["verified"] = True
-                save()
-            receipt["complete"] = True
-            save()
+            json.dump(receipt, receipt_stream, indent=2)
+            receipt_stream.write("\n")
+            receipt_stream.flush()
+            os.fsync(receipt_stream.fileno())
+        fsync_directory(args.receipt.parent)
+        save_receipt(args.receipt, receipt)
+        for path in targets:
+            digest = sha256_file(path)
+            checksum = base64.b64encode(bytes.fromhex(digest)).decode()
+            key = args.prefix.rstrip("/") + "/" + path.name
+            uploaded = aws_json(args.region, "s3api", "put-object", *common,
+                                "--key", key, "--body", str(path),
+                                "--if-none-match", "*", "--checksum-sha256", checksum,
+                                "--object-lock-mode", "COMPLIANCE",
+                                "--object-lock-retain-until-date", args.retention_until)
+            version = uploaded.get("VersionId")
+            item = {"key": key, "version_id": version, "checksum_sha256": checksum,
+                    "verified": False}
+            receipt["objects"].append(item)
+            save_receipt(args.receipt, receipt)
+            if not version:
+                raise ValueError("Upload returned no version ID")
+            head = aws_json(args.region, "s3api", "head-object", *common,
+                            "--key", key, "--version-id", version,
+                            "--checksum-mode", "ENABLED")
+            actual_retention = datetime.fromisoformat(
+                head.get("ObjectLockRetainUntilDate", "").replace("Z", "+00:00"))
+            if (head.get("ChecksumSHA256") != checksum
+                    or head.get("ObjectLockMode") != "COMPLIANCE"
+                    or actual_retention != retention or head.get("ContentLength") != path.stat().st_size):
+                raise ValueError("Version-specific checksum or retention verification failed")
+            item["verified"] = True
+            save_receipt(args.receipt, receipt)
+        receipt["complete"] = True
+        save_receipt(args.receipt, receipt)
         print(f"Verified archive receipt: {args.receipt}")
 
 
@@ -120,4 +159,7 @@ if __name__ == "__main__":
     try:
         archive(arguments)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-        parser.exit(2, f"Archival failed ({type(exc).__name__}); inspect any partial receipt.\n")
+        parser.exit(
+            2,
+            f"Archival failed ({type(exc).__name__}): {exc}\n"
+            "Inspect any partial receipt.\n")

@@ -29,7 +29,9 @@ COMPONENT_ID = "5f9a8c4e-2b71-4d8a-9c3e-1f6b0d8a4e21"
 
 def merge_controls(source: Path, output: Path, control_source: str) -> None:
     document = strict_json(source.read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or set(document) != {"component-definition"}:
+    if (not isinstance(document, dict)
+            or "component-definition" not in document
+            or set(document) - {"component-definition", "$schema"}):
         raise ValueError("Expected an OSCAL component-definition; SSPs require a separate model-specific integration")
     definition = document["component-definition"]
     if not isinstance(definition, dict) or not isinstance(definition.get("metadata"), dict):

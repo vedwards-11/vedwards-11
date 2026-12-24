@@ -10,16 +10,7 @@ logsource:
     product: mcp_audit_validator
 detection:
     selection:
-        code:
-            - SIG-SIEM-MCP-DRIFT
-            - SIG-SIEM-PACKAGE-DRIFT
-            - SIG-SIEM-MCP-UNAPPROVED
-            - SIG-SIEM-EXFIL-CHAIN
-            - SIG-SIEM-AUTH-BYPASS
-            - SIG-SIEM-HITL-BYPASS
-            - SIG-SIEM-CHAIN-BROKEN
-            - SIG-SIEM-SECRET-LEAK
-            - SIG-SIEM-REPLAY
+        severity: critical
     condition: selection
 level: critical
 falsepositives:

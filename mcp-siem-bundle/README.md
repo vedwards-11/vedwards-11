@@ -50,8 +50,13 @@ at the producer, not from the stream being checked. Without both, the report can
 pass local consistency checks but `checkpoint_verified` is false. A self-generated
 checkpoint is useful for synthetic testing only. Full streams start with SHA-256
 of the empty string; chunk validation requires a separately trusted predecessor
-hash via the Python API. This implementation chains the entire event, including
-its predecessor hash; producers must use the identical convention.
+hash via the Python API. Each chunk call validates that chunk only: it continues
+the cryptographic chain from the trusted predecessor, but duplicate-ID, timestamp,
+and tainted-read/correlation state established before the chunk boundary are not
+authenticated or carried into that call. Do not interpret an independently
+checkpointed chunk as proof of cross-chunk replay, ordering, or exfiltration
+history. This implementation chains the entire event, including its predecessor
+hash; producers must use the identical convention.
 
 Only CycloneDX components with explicit `mcp.server_id`, one SHA-256 package
 digest and `mcp.schema_hash_sha256` enter the allowlist. Missing/empty manifests,
@@ -84,7 +89,8 @@ before deployment. Arbitrary aliases and tools outside this registry are not
 automatically classified. A single tainted outbound event is not a two-event chain.
 The rule indicates a **potential** exfiltration chain, not proof of stolen data.
 
-The Sigma pack consumes **flattened `findings` entries** from validator reports.
+The Sigma pack consumes **flattened `findings` entries** from validator reports
+and selects every finding with `severity: critical`.
 It deliberately does not pretend that a 64-character hash regex compares a pin,
 or that an AND on one log record performs ordered multi-event correlation.
 Backend field mapping and ingestion of failed reports must be configured and
@@ -138,8 +144,9 @@ versioning are checked before upload. Conditional writes prevent replacing
 existing keys. Every uploaded version is checked for checksum, size, COMPLIANCE
 mode and exact retention date before it is marked verified.
 
-The receipt is flushed/fsynced after each upload and verification. `complete`
-becomes true only after all four versions verify. S3 has no atomic multi-object
+The receipt is written to a flushed/fsynced sibling temporary file and atomically
+replaced after each upload and verification, with the parent directory fsynced.
+`complete` becomes true only after all four versions verify. S3 has no atomic multi-object
 commit: failures may leave irreversible partial uploads. Inspect the receipt and
 reconcile remote versions after a failure; do not report success or automatically
 retry into the same prefix. A lost upload response can leave a version not listed
