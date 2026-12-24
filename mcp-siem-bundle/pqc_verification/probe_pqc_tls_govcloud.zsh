@@ -11,9 +11,11 @@ if [[ -n "${PQC_ENDPOINTS:-}" ]]; then
   ENDPOINTS=("${(@s:,:)PQC_ENDPOINTS}")
 fi
 CLOUDTRAIL_LOG=""
+CLOUDTRAIL_START=""
+CLOUDTRAIL_END=""
 
 usage() {
-  print -u2 "Usage: $0 [--cloudtrail /path/to/CloudTrail.json]"
+  print -u2 "Usage: $0 [--cloudtrail /path/to/CloudTrail.json --start-utc ISO8601 --end-utc ISO8601]"
   exit 64
 }
 
@@ -22,6 +24,16 @@ while (( $# > 0)); do
     --cloudtrail)
       (( $# >= 2 )) || usage
       CLOUDTRAIL_LOG="$2"
+      shift 2
+      ;;
+    --start-utc)
+      (( $# >= 2 )) || usage
+      CLOUDTRAIL_START="$2"
+      shift 2
+      ;;
+    --end-utc)
+      (( $# >= 2 )) || usage
+      CLOUDTRAIL_END="$2"
       shift 2
       ;;
     -h|--help)
@@ -68,7 +80,32 @@ failures=0
 cloudtrail_failures=0
 print "\n=== Endpoint Default/Forced Probes ==="
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/pqc-probe.XXXXXX")"
+if [[ -n "${PQC_PROBE_LOG_DIR:-}" ]]; then
+  logdir="${PQC_PROBE_LOG_DIR:A}"
+  [[ -d "$logdir" && -w "$logdir" ]] || {
+    print -u2 "ERROR: PQC_PROBE_LOG_DIR must be an existing writable directory"
+    exit 1
+  }
+else
+  logdir="$tmpdir"
+fi
 trap 'rm -rf -- "$tmpdir"' EXIT HUP INT TERM
+
+tls_args=(-tls1_3 -brief -verify_return_error)
+if [[ -n "${PQC_CA_FILE:-}" ]]; then
+  [[ -r "$PQC_CA_FILE" ]] || {
+    print -u2 "ERROR: PQC_CA_FILE is not readable"
+    exit 1
+  }
+  tls_args+=(-CAfile "$PQC_CA_FILE")
+fi
+if [[ -n "${PQC_CA_DIR:-}" ]]; then
+  [[ -d "$PQC_CA_DIR" ]] || {
+    print -u2 "ERROR: PQC_CA_DIR is not a directory"
+    exit 1
+  }
+  tls_args+=(-CApath "$PQC_CA_DIR")
+fi
 
 for target in "${ENDPOINTS[@]}"; do
   host="${target%:*}"
@@ -79,35 +116,42 @@ for target in "${ENDPOINTS[@]}"; do
     continue
   }
 
-  default_log="$tmpdir/default-${failures}-${host//[^A-Za-z0-9]/_}.log"
-  forced_log="$tmpdir/forced-${failures}-${host//[^A-Za-z0-9]/_}.log"
+  safe_host="${host//[^A-Za-z0-9]/_}"
+  default_log="$logdir/default-${safe_host}-${port}.log"
+  forced_log="$logdir/forced-${safe_host}-${port}.log"
+  if [[ -e "$default_log" || -e "$forced_log" ]]; then
+    print -u2 "ERROR: refusing to overwrite probe logs for ${target}"
+    exit 1
+  fi
 
   set +e
   "$OPENSSL_BIN" s_client -connect "${host}:${port}" -servername "$host" \
-    -tls1_3 -brief -verify_return_error -CApath /etc/ssl/certs \
+    "${tls_args[@]}" -verify_hostname "$host" \
     </dev/null >"$default_log" 2>&1
   default_rc=$?
   set -e
 
   set +e
   "$OPENSSL_BIN" s_client -connect "${host}:${port}" -servername "$host" \
-    -tls1_3 -groups X25519MLKEM768 -brief -verify_return_error -CApath /etc/ssl/certs \
+    "${tls_args[@]}" -verify_hostname "$host" -groups X25519MLKEM768 \
     </dev/null >"$forced_log" 2>&1
   forced_rc=$?
   set -e
 
-  default_group="$(grep -Eio 'Negotiated TLS1\.3 group: [^[:space:],]+|Peer Temp Key: [^[:space:],]+' "$default_log" |
+  default_group="$(grep -Eio 'Negotiated TLS1\.3 group: [^[:space:],]+' "$default_log" |
     tail -n1 | sed -E 's/.*: //' || true)"
-  forced_group="$(grep -Eio 'Negotiated TLS1\.3 group: [^[:space:],]+|Peer Temp Key: [^[:space:],]+' "$forced_log" |
+  forced_group="$(grep -Eio 'Negotiated TLS1\.3 group: [^[:space:],]+' "$forced_log" |
     tail -n1 | sed -E 's/.*: //' || true)"
 
-  if (( forced_rc == 0 )) &&
-     grep -qiE 'X25519MLKEM768|X25519MLKEM768@?' "$forced_log" &&
-     grep -qviE 'alert|connection refused|timed out|verify error|handshake failure' "$forced_log"; then
-    print "PASS ${target} default=${default_group:-UNKNOWN} forced=X25519MLKEM768 rc=${forced_rc}"
+  if (( forced_rc == 0 && default_rc == 0 )) &&
+     [[ "${(L)forced_group}" == "x25519mlkem768" ]] &&
+     [[ "${(L)default_group}" == "x25519mlkem768" ]] &&
+     grep -q 'Verification: OK' "$forced_log" &&
+     grep -q 'Verification: OK' "$default_log"; then
+    print "PASS ${target} default=${default_group} forced=${forced_group} certificate=verified"
   else
-    print "FAIL ${target} default=${default_group:-UNKNOWN} forced=${forced_group:-FAILED} rc=${forced_rc}"
-    print -u2 "  Inspect $forced_log"
+    print "FAIL ${target} default=${default_group:-UNKNOWN}(rc=${default_rc}) forced=${forced_group:-FAILED}(rc=${forced_rc})"
+    print -u2 "  Inspect $default_log and $forced_log"
     (( failures += 1 ))
   fi
 done
@@ -118,55 +162,14 @@ if [[ -n "$CLOUDTRAIL_LOG" ]]; then
     print -u2 "ERROR: CloudTrail log is not readable: $CLOUDTRAIL_LOG"
     exit 1
   }
-  command -v jq >/dev/null 2>&1 || {
-    print -u2 "ERROR: jq is required for CloudTrail audit"
+  if [[ -z "$CLOUDTRAIL_START" || -z "$CLOUDTRAIL_END" ]]; then
+    print -u2 "ERROR: CloudTrail audit requires explicit --start-utc and --end-utc"
     exit 1
-  }
-
-  report="$(mktemp "${TMPDIR:-/tmp}/pqc-cloudtrail.XXXXXX.json")"
-  trap 'rm -rf -- "$tmpdir"; rm -f -- "$report"' EXIT HUP INT TERM
-
-  jq -s '
-    def records:
-      if type == "array" then .[][]
-      elif type == "object" and has("Records") then .Records[]
-      else empty
-      end;
-    [records
-      | select(.tlsDetails != null)
-      | {
-          eventTime,
-          awsRegion,
-          eventSource,
-          eventName,
-          tlsVersion: (.tlsDetails.tlsVersion // "unknown"),
-          cipherSuite: (.tlsDetails.cipherSuite // "unknown"),
-          keyExchangeAlgorithm: (.tlsDetails.keyExchangeAlgorithm // "unknown"),
-          sourceIPAddress
-        }
-    ] as $rows
-    | {
-        tlsDetailRecords: ($rows | length),
-        explicitClassical:
-          [$rows[] | select(.keyExchangeAlgorithm != "unknown"
-                           and (.keyExchangeAlgorithm | test("MLKEM|HYBRID"; "i") | not))],
-        unknownKeyExchange:
-          [$rows[] | select(.keyExchangeAlgorithm == "unknown")],
-        explicitPq:
-          [$rows[] | select(.keyExchangeAlgorithm | test("MLKEM|HYBRID"; "i"))]
-      }
-  ' "$CLOUDTRAIL_LOG" >"$report"
-
-  jq '.explicitClassical' "$report"
-  explicit="$(( $(jq '.explicitClassical|length' "$report") ))"
-  unknown="$(( $(jq '.unknownKeyExchange|length' "$report") ))"
-  pq="$(( $(jq '.explicitPq|length' "$report") ))"
-  print "Coverage: explicit_pq=${pq} explicit_classical=${explicit} unknown_or_missing=${unknown}"
-  if (( explicit > 0 || unknown > 0 )); then
-    print -u2 "FAIL: CloudTrail evidence is not fully post-quantum-hybrid or key exchange coverage is missing."
+  fi
+  audit_script="${0:A:h}/../../compliance/audit_pqc_cloudtrail.py"
+  if ! python3 "$audit_script" "$CLOUDTRAIL_LOG" --start-utc "$CLOUDTRAIL_START" \
+      --end-utc "$CLOUDTRAIL_END"; then
     cloudtrail_failures=1
-  else
-    print "PASS: every observed CloudTrail TLS-details record explicitly names a hybrid/PQ key exchange."
   fi
 fi
 

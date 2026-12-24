@@ -1,0 +1,119 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-24T20:33:46Z",
+    "component": {
+      "type": "application",
+      "name": "synthetic-pqc-design-baseline",
+      "description": "Illustrative target inventory only; not observed runtime cryptography."
+    },
+    "properties": [
+      {
+        "name": "pqc:evidence-class",
+        "value": "design-only"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/kem/ml-kem-768",
+      "name": "ML-KEM-768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "768",
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 3
+        },
+        "oid": "2.16.840.1.101.3.4.4.2"
+      },
+      "properties": [
+        {
+          "name": "pqc:algorithm",
+          "value": "ML-KEM-768"
+        },
+        {
+          "name": "pqc:status",
+          "value": "planned"
+        },
+        {
+          "name": "pqc:evidence-class",
+          "value": "design-only"
+        },
+        {
+          "name": "pqc:source",
+          "value": "synthetic-design-input"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/signature/ml-dsa-65",
+      "name": "ML-DSA-65",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "65",
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 3
+        },
+        "oid": "2.16.840.1.101.3.4.3.18"
+      },
+      "properties": [
+        {
+          "name": "pqc:algorithm",
+          "value": "ML-DSA-65"
+        },
+        {
+          "name": "pqc:status",
+          "value": "planned"
+        },
+        {
+          "name": "pqc:evidence-class",
+          "value": "design-only"
+        },
+        {
+          "name": "pqc:source",
+          "value": "synthetic-design-input"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/tls/x25519-mlkem-768",
+      "name": "X25519MLKEM768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "combiner",
+          "parameterSetIdentifier": "X25519MLKEM768",
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 3
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc:algorithm",
+          "value": "X25519MLKEM768"
+        },
+        {
+          "name": "pqc:status",
+          "value": "planned"
+        },
+        {
+          "name": "pqc:evidence-class",
+          "value": "design-only"
+        },
+        {
+          "name": "pqc:source",
+          "value": "synthetic-design-input"
+        }
+      ]
+    }
+  ]
+}

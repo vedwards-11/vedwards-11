@@ -7,6 +7,7 @@ and a pinned vector manifest with ACVP_ROOT and ACVP_PIN_MANIFEST.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ EXPECTED_VECTOR_FAMILIES = {
     "ML-DSA-sigGen-FIPS204",
     "ML-DSA-sigVer-FIPS204",
 }
+PINNED_VECTOR_DIGESTS: dict[str, str] = {}
 
 
 @dataclass
@@ -57,6 +59,19 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant: {value}")
+
+
 def _test_nodes(group: dict[str, Any]) -> list[dict[str, Any]]:
     if "tests" in group:
         return group["tests"]
@@ -71,8 +86,10 @@ def verify_vector_pins(prompt_path: Path, expected_path: Path) -> dict[str, str]
     if not PIN_MANIFEST.is_file():
         pytest.fail(f"Missing vector pin manifest: {PIN_MANIFEST}")
     try:
-        manifest = json.loads(PIN_MANIFEST.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        manifest = json.loads(PIN_MANIFEST.read_text(encoding="utf-8"),
+                              object_pairs_hook=_unique_json_pairs,
+                              parse_constant=_reject_json_constant)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         pytest.fail(f"Invalid vector pin manifest: {exc}")
 
     expected = manifest if isinstance(manifest, dict) else {}
@@ -91,7 +108,8 @@ def verify_vector_pins(prompt_path: Path, expected_path: Path) -> dict[str, str]
             pass
         pinned = expected.get(absolute) or (expected.get(relative) if relative else None)
         actual = sha256_file(path)
-        if not isinstance(pinned, str) or len(pinned) != 64:
+        if (not isinstance(pinned, str) or len(pinned) != 64
+                or any(char not in "0123456789abcdefABCDEF" for char in pinned)):
             pytest.fail(f"No valid pinned SHA-256 for {path}")
         if pinned.lower() != actual.lower():
             pytest.fail(f"ACVP vector digest mismatch for {path}: pinned={pinned}, actual={actual}")
@@ -105,18 +123,41 @@ def load_acvp_pair(folder: str) -> tuple[dict[str, Any], dict[str, Any], dict[st
     if not prompt_path.is_file() or not expected_path.is_file():
         pytest.fail(f"Missing pinned ACVP corpus files in {ACVP_ROOT / folder}")
     try:
-        prompt = json.loads(prompt_path.read_text(encoding="utf-8"))
-        expected = json.loads(expected_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        prompt = json.loads(prompt_path.read_text(encoding="utf-8"),
+                            object_pairs_hook=_unique_json_pairs,
+                            parse_constant=_reject_json_constant)
+        expected = json.loads(expected_path.read_text(encoding="utf-8"),
+                              object_pairs_hook=_unique_json_pairs,
+                              parse_constant=_reject_json_constant)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         pytest.fail(f"Unreadable ACVP corpus in {folder}: {exc}")
     digests = verify_vector_pins(prompt_path, expected_path)
+    PINNED_VECTOR_DIGESTS.update(digests)
+    report_path = os.environ.get("ACVP_PIN_REPORT")
+    if report_path:
+        vector_hashes = {}
+        for absolute, digest in sorted(PINNED_VECTOR_DIGESTS.items()):
+            try:
+                name = Path(absolute).relative_to(ACVP_ROOT.resolve()).as_posix()
+            except ValueError:
+                name = Path(absolute).name
+            vector_hashes[name] = digest
+        report = {
+            "vector_sha256": vector_hashes,
+            "pin_manifest_sha256": sha256_file(PIN_MANIFEST),
+        }
+        Path(report_path).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return prompt, expected, digests
 
 
 def index_expected(expected: dict[str, Any]) -> dict[tuple[int, int], dict[str, Any]]:
     index: dict[tuple[int, int], dict[str, Any]] = {}
+    seen_groups: set[int] = set()
     for group in expected.get("testGroups", []):
         tg_id = group["tgId"]
+        if tg_id in seen_groups:
+            pytest.fail(f"Duplicate expected ACVP test group: tgId={tg_id}")
+        seen_groups.add(tg_id)
         for test in _test_nodes(group):
             tc_id = test["tcId"]
             key = (tg_id, tc_id)
@@ -128,10 +169,17 @@ def index_expected(expected: dict[str, Any]) -> dict[tuple[int, int], dict[str, 
 
 def prompt_index(prompt: dict[str, Any]) -> set[tuple[int, int]]:
     index = set()
+    seen_groups: set[int] = set()
     for group in prompt.get("testGroups", []):
         tg_id = group["tgId"]
+        if tg_id in seen_groups:
+            pytest.fail(f"Duplicate prompt ACVP test group: tgId={tg_id}")
+        seen_groups.add(tg_id)
         for test in _test_nodes(group):
-            index.add((tg_id, test["tcId"]))
+            key = (tg_id, test["tcId"])
+            if key in index:
+                pytest.fail(f"Duplicate prompt ACVP case: tgId={tg_id}, tcId={test['tcId']}")
+            index.add(key)
     return index
 
 
@@ -139,7 +187,7 @@ def compare_hex(actual: bytes, expected_hex: str) -> bool:
     if not isinstance(expected_hex, str):
         return False
     try:
-        return hashlib.sha256(actual).digest() == hashlib.sha256(bytes.fromhex(expected_hex)).digest()
+        return hmac.compare_digest(actual, bytes.fromhex(expected_hex))
     except (TypeError, ValueError):
         return False
 
@@ -147,6 +195,13 @@ def compare_hex(actual: bytes, expected_hex: str) -> bool:
 def record_failure(suite: str, tg_id: int, tc_id: int, mismatched: list[str],
                    detail: str = "") -> EvidenceRecord:
     return EvidenceRecord(suite, tc_id, tg_id, "FAIL", mismatched, detail)
+
+
+def _expected_boolean(expected: dict[str, Any]) -> bool:
+    value = expected.get("testPassed")
+    if type(value) is not bool:
+        raise ValueError("Expected testPassed must be a JSON boolean")
+    return value
 
 
 def replay_ml_kem_keygen(adapter: PQCAdapter) -> list[EvidenceRecord]:
@@ -159,14 +214,17 @@ def replay_ml_kem_keygen(adapter: PQCAdapter) -> list[EvidenceRecord]:
     for group in prompt["testGroups"]:
         tg_id = group["tgId"]
         param_set = group["parameterSet"]
-        key_format = group.get("keyFormat", "expanded")
+        key_format = group.get("keyFormat")
         for test in _test_nodes(group):
             tc_id = test["tcId"]
             exp = exp_index[(tg_id, tc_id)]
             mismatched: list[str] = []
             detail = ""
             try:
-                if key_format == "seed" or ("d" in test and "z" in test):
+                if key_format == "seed" and "d" in test and "z" in test:
+                    ek, dk = adapter.ml_kem_keygen_internal(
+                        param_set, bytes.fromhex(test["d"]), bytes.fromhex(test["z"]))
+                elif key_format == "seed":
                     if "d" not in test or "z" not in test:
                         mismatched.append("d/z")
                     else:
@@ -183,7 +241,7 @@ def replay_ml_kem_keygen(adapter: PQCAdapter) -> list[EvidenceRecord]:
                         mismatched.append("dk")
             except Exception as exc:
                 mismatched.append("exception")
-                detail = f"{type(exc).__name__}: {exc}"
+                detail = type(exc).__name__
             records.append(EvidenceRecord("ML-KEM-keyGen", tc_id, tg_id,
                                           "PASS" if not mismatched else "FAIL",
                                           mismatched, detail))
@@ -232,11 +290,11 @@ def replay_ml_kem_encap_decap(adapter: PQCAdapter) -> list[EvidenceRecord]:
                             mismatched.append("k")
                 elif function == "encapsulationKeyCheck":
                     passed = adapter.ml_kem_encap_key_check(param_set, bytes.fromhex(test["ek"]))
-                    if passed is not bool(exp["testPassed"]):
+                    if not isinstance(passed, bool) or passed is not _expected_boolean(exp):
                         mismatched.append("testPassed")
                 elif function == "decapsulationKeyCheck":
                     passed = adapter.ml_kem_decap_key_check(param_set, bytes.fromhex(test["dk"]))
-                    if passed is not bool(exp["testPassed"]):
+                    if not isinstance(passed, bool) or passed is not _expected_boolean(exp):
                         mismatched.append("testPassed")
                 else:
                     mismatch = record_failure("ML-KEM-encapDecap", tg_id, tc_id,
@@ -245,7 +303,7 @@ def replay_ml_kem_encap_decap(adapter: PQCAdapter) -> list[EvidenceRecord]:
                     continue
             except Exception as exc:
                 mismatched.append("exception")
-                detail = f"{type(exc).__name__}: {exc}"
+                detail = type(exc).__name__
 
             records.append(EvidenceRecord(
                 "ML-KEM-encapDecap", tc_id, tg_id,
@@ -263,8 +321,8 @@ def replay_ml_dsa_keygen(adapter: PQCAdapter) -> list[EvidenceRecord]:
     for group in prompt["testGroups"]:
         tg_id = group["tgId"]
         param_set = group["parameterSet"]
-        key_format = group.get("keyFormat", "seed")
-        if key_format != "seed":
+        key_format = group.get("keyFormat")
+        if key_format not in {"seed", None}:
             for test in _test_nodes(group):
                 records.append(record_failure("ML-DSA-keyGen", tg_id, test["tcId"],
                                               ["keyFormat"],
@@ -307,8 +365,13 @@ def replay_ml_dsa_siggen(adapter: PQCAdapter) -> list[EvidenceRecord]:
     for group in prompt["testGroups"]:
         tg_id = group["tgId"]
         param_set = group["parameterSet"]
-        deterministic = bool(group.get("deterministic", False))
-        if group.get("signatureInterface", "external") != "internal":
+        deterministic = group.get("deterministic")
+        if type(deterministic) is not bool:
+            for test in _test_nodes(group):
+                records.append(record_failure("ML-DSA-sigGen", tg_id, test["tcId"],
+                                              ["deterministic"], "Missing boolean deterministic flag"))
+            continue
+        if group.get("signatureInterface") != "internal":
             for test in _test_nodes(group):
                 records.append(record_failure("ML-DSA-sigGen", tg_id, test["tcId"],
                                               ["signatureInterface"],
@@ -320,15 +383,21 @@ def replay_ml_dsa_siggen(adapter: PQCAdapter) -> list[EvidenceRecord]:
             mismatched: list[str] = []
             detail = ""
             try:
-                rnd = None if deterministic else (
-                    bytes.fromhex(test["rnd"]) if "rnd" in test else bytes.fromhex(test.get("random", "")))
+                if deterministic:
+                    rnd = None
+                elif "rnd" in test:
+                    rnd = bytes.fromhex(test["rnd"])
+                elif "random" in test:
+                    rnd = bytes.fromhex(test["random"])
+                else:
+                    raise ValueError("Missing randomness for non-deterministic signature test")
                 sig = adapter.ml_dsa_sign_internal(param_set, bytes.fromhex(test["sk"]),
                                                    bytes.fromhex(test["message"]), rnd, deterministic)
                 if not compare_hex(sig, exp["signature"]):
                     mismatched.append("signature")
             except Exception as exc:
                 mismatched.append("exception")
-                detail = f"{type(exc).__name__}: {exc}"
+                detail = type(exc).__name__
             records.append(EvidenceRecord("ML-DSA-sigGen", tc_id, tg_id,
                                           "PASS" if not mismatched else "FAIL",
                                           mismatched, detail))
@@ -345,7 +414,7 @@ def replay_ml_dsa_sigver(adapter: PQCAdapter) -> list[EvidenceRecord]:
     for group in prompt["testGroups"]:
         tg_id = group["tgId"]
         param_set = group["parameterSet"]
-        if group.get("signatureInterface", "external") != "internal":
+        if group.get("signatureInterface") != "internal":
             for test in _test_nodes(group):
                 records.append(record_failure("ML-DSA-sigVer", tg_id, test["tcId"],
                                               ["signatureInterface"],
@@ -360,11 +429,11 @@ def replay_ml_dsa_sigver(adapter: PQCAdapter) -> list[EvidenceRecord]:
                 ok = adapter.ml_dsa_verify_internal(param_set, bytes.fromhex(test["pk"]),
                                                     bytes.fromhex(test["message"]),
                                                     bytes.fromhex(test["signature"]))
-                if not isinstance(ok, bool) or ok is not bool(exp["testPassed"]):
+                if not isinstance(ok, bool) or ok is not _expected_boolean(exp):
                     mismatched.append("testPassed")
             except Exception as exc:
                 mismatched.append("exception")
-                detail = f"{type(exc).__name__}: {exc}"
+                detail = type(exc).__name__
             records.append(EvidenceRecord("ML-DSA-sigVer", tc_id, tg_id,
                                           "PASS" if not mismatched else "FAIL",
                                           mismatched, detail))

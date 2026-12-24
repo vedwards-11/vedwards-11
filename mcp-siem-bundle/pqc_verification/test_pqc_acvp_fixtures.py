@@ -53,6 +53,7 @@ def write_fixture(root: Path, folder: str, prompt: dict, expected: dict) -> tupl
 @pytest.fixture
 def pinned_acvp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     acvp.ACVP_ROOT = tmp_path
+    acvp.PINNED_VECTOR_DIGESTS.clear()
     root = tmp_path
     pins = {}
     pin_data = {}
@@ -154,3 +155,17 @@ def test_adapter_exception_is_failure(pinned_acvp):
     records = acvp.replay_ml_kem_encap_decap(Broken())
     assert records[0].status == "FAIL"
     assert records[0].mismatched_fields == ["exception"]
+
+
+def test_pin_report_records_every_family(pinned_acvp, monkeypatch):
+    report_path = pinned_acvp / "pin-report.json"
+    monkeypatch.setenv("ACVP_PIN_REPORT", str(report_path))
+    adapter = PassingAdapter()
+    acvp.replay_ml_kem_keygen(adapter)
+    acvp.replay_ml_kem_encap_decap(adapter)
+    acvp.replay_ml_dsa_keygen(adapter)
+    acvp.replay_ml_dsa_siggen(adapter)
+    acvp.replay_ml_dsa_sigver(adapter)
+    report = json.loads(report_path.read_text())
+    assert len(report["vector_sha256"]) == 10
+    assert len(report["pin_manifest_sha256"]) == 64

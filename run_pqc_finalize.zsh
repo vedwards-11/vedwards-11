@@ -1,0 +1,235 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+umask 077
+
+ROOT="${0:A:h}"
+COMPLIANCE="$ROOT/compliance"
+PQC_DIR="$ROOT/mcp-siem-bundle/pqc_verification"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+RUN_ID="${PQC_RUN_ID:-pqc_run_${STAMP}}"
+DRY_RUN="${DRY_RUN:-1}"
+PQC_ARCHIVE="${PQC_ARCHIVE:-0}"
+OUT_DIR="${PQC_OUT_DIR:-$ROOT/artifacts/$RUN_ID}"
+[[ "$OUT_DIR" == /* ]] || OUT_DIR="$ROOT/$OUT_DIR"
+
+if [[ "$DRY_RUN" != "0" && "$DRY_RUN" != "1" ]]; then
+  print -u2 "ERROR: DRY_RUN must be exactly 0 or 1"
+  exit 64
+fi
+if [[ "$PQC_ARCHIVE" != "0" && "$PQC_ARCHIVE" != "1" ]]; then
+  print -u2 "ERROR: PQC_ARCHIVE must be exactly 0 or 1"
+  exit 64
+fi
+if [[ "$DRY_RUN" == "1" && "$PQC_ARCHIVE" == "1" ]]; then
+  print -u2 "ERROR: archival is forbidden while DRY_RUN=1"
+  exit 64
+fi
+
+if [[ -x "$ROOT/mcp-siem-bundle/.venv/bin/python" ]]; then
+  PYTHON="${PQC_PYTHON:-$ROOT/mcp-siem-bundle/.venv/bin/python}"
+else
+  PYTHON="${PQC_PYTHON:-python3}"
+fi
+command -v "$PYTHON" >/dev/null 2>&1 || {
+  print -u2 "ERROR: Python interpreter not found: $PYTHON"
+  exit 1
+}
+if ! "$PYTHON" -c 'import re,sys; s=sys.argv[1]; raise SystemExit(0 if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", s) and s not in {".",".."} else 1)' \
+    "$RUN_ID"; then
+  print -u2 "ERROR: PQC_RUN_ID must be a simple filename-safe identifier"
+  exit 64
+fi
+
+mkdir -p "${OUT_DIR:h}"
+if ! mkdir -m 700 "$OUT_DIR"; then
+  print -u2 "ERROR: output directory exists or cannot be created: $OUT_DIR"
+  exit 1
+fi
+OUT_DIR="${OUT_DIR:A}"
+CHECKS="$OUT_DIR/pqc_gate_status.tsv"
+: > "$CHECKS"
+
+mark() {
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$CHECKS"
+}
+
+run_step() {
+  local gate="$1"
+  local logfile="$2"
+  shift 2
+  if "$@" >"$OUT_DIR/$logfile" 2>&1; then
+    mark "$gate" "PASS" "command completed"
+    print "PASS $gate"
+  else
+    local result=$?
+    mark "$gate" "FAIL" "command exit $result"
+    print -u2 "FAIL $gate (exit $result; see $OUT_DIR/$logfile)"
+  fi
+}
+
+not_run() {
+  mark "$1" "NOT_RUN" "$2"
+  print "NOT RUN $1: $2"
+}
+
+CBOM_INPUT="${PQC_CBOM_PATH:-$COMPLIANCE/pqc_cbom_v1.json}"
+OSCAL_SOURCE="$PQC_DIR/pqc_testing_oscal_component.json"
+[[ -f "$CBOM_INPUT" ]] || {
+  print -u2 "ERROR: CBOM not found: $CBOM_INPUT"
+  exit 1
+}
+cp "$OSCAL_SOURCE" "$OUT_DIR/pqc_testing_oscal_component.json"
+
+run_step "CBOM_SNAPSHOT" "cbom_snapshot.log" "$PYTHON" \
+  "$COMPLIANCE/snapshot_pqc_cbom.py" \
+  --cbom "$CBOM_INPUT" \
+  --evidence-root "${PQC_EVIDENCE_ROOT:-$ROOT}" \
+  --out-dir "$OUT_DIR"
+
+CBOM_SOURCE="$OUT_DIR/pqc_cbom.json"
+cbom_args=("$COMPLIANCE/gate_pqc_cbom.py" "$CBOM_SOURCE"
+  --report "$OUT_DIR/cbom_gate_report.json")
+if [[ "$DRY_RUN" == "0" ]]; then
+  cbom_args+=(--production --evidence-root "$OUT_DIR")
+fi
+run_step "CBOM_POLICY" "cbom_gate.log" "$PYTHON" "${cbom_args[@]}"
+
+if command -v cyclonedx >/dev/null 2>&1; then
+  run_step "CBOM_SCHEMA" "cbom_schema_validation.log" cyclonedx validate \
+    --input-file "$CBOM_SOURCE" --input-format json --input-version v1_6 --fail-on-errors
+else
+  not_run "CBOM_SCHEMA" "cyclonedx CLI unavailable; policy checks are not full schema validation"
+fi
+
+run_step "CBOM_TESTS" "cbom_tests.log" "$PYTHON" -m unittest discover \
+  -s "$COMPLIANCE" -p 'test_*.py' -v
+
+run_step "MCP_TESTS" "mcp_tests.log" "$PYTHON" -m unittest discover \
+  -s "$ROOT/mcp-siem-bundle" -p 'test_mcp_siem_failure_modes.py' -v
+
+if "$PYTHON" -c 'import pytest' >/dev/null 2>&1; then
+  run_step "PQC_FIXTURE_TESTS" "pqc_fixture_tests.log" "$PYTHON" -m pytest -v \
+    "$PQC_DIR/test_pqc_acvp_fixtures.py"
+else
+  not_run "PQC_FIXTURE_TESTS" "pytest is not installed in the selected Python environment"
+fi
+
+if command -v oscal-cli >/dev/null 2>&1; then
+  run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli validate "$OSCAL_SOURCE"
+else
+  not_run "OSCAL_SCHEMA" "oscal-cli is unavailable; JSON parsing is not OSCAL schema validation"
+  "$PYTHON" -m json.tool "$OSCAL_SOURCE" >"$OUT_DIR/oscal_json_syntax.log" 2>&1
+fi
+
+if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
+  if [[ -z "${ACVP_ROOT:-}" || -z "${ACVP_PIN_MANIFEST:-}" ]]; then
+    mark "ACVP_REAL" "FAIL" "ACVP_ROOT and ACVP_PIN_MANIFEST are required"
+    print -u2 "FAIL ACVP_REAL: ACVP_ROOT and ACVP_PIN_MANIFEST are required"
+  elif ! "$PYTHON" -c 'import pytest' >/dev/null 2>&1; then
+    not_run "ACVP_REAL" "pytest unavailable; production ACVP suite was not run"
+  elif [[ ! -d "${ACVP_ROOT:A}" || ! -f "${ACVP_PIN_MANIFEST:A}" ||
+          ! -f "${PQC_ACVP_TEST_TARGET:A}" ]]; then
+    mark "ACVP_REAL" "FAIL" "PQC_ACVP_TEST_TARGET does not exist"
+    print -u2 "FAIL ACVP_REAL: vector root, pin manifest or test target not found"
+  else
+    ACVP_TARGET="${PQC_ACVP_TEST_TARGET:A}"
+    if (cd "${ACVP_TARGET:h}" &&
+        ACVP_ROOT="${ACVP_ROOT:A}" ACVP_PIN_MANIFEST="${ACVP_PIN_MANIFEST:A}" \
+          ACVP_PIN_REPORT="$OUT_DIR/acvp_vector_digests.json" \
+          "$PYTHON" -m pytest -v --junitxml="$OUT_DIR/junit-acvp.xml" \
+          "$ACVP_TARGET") >"$OUT_DIR/acvp_tests.log" 2>&1; then
+      if "$PYTHON" "$COMPLIANCE/validate_acvp_evidence.py" \
+          --junit "$OUT_DIR/junit-acvp.xml" \
+          --pins "$OUT_DIR/acvp_vector_digests.json" \
+          --report "$OUT_DIR/acvp_evidence_validation.json" \
+          >"$OUT_DIR/acvp_evidence_validation.log" 2>&1; then
+        mark "ACVP_REAL" "PASS" "five pinned production adapter suites passed"
+        print "PASS ACVP_REAL"
+      else
+        local_result=$?
+        mark "ACVP_REAL" "FAIL" "ACVP evidence validation exit $local_result"
+        print -u2 "FAIL ACVP_REAL evidence validation (exit $local_result)"
+      fi
+    else
+      local_result=$?
+      mark "ACVP_REAL" "FAIL" "pytest exit $local_result"
+      print -u2 "FAIL ACVP_REAL (exit $local_result; see $OUT_DIR/acvp_tests.log)"
+    fi
+  fi
+else
+  not_run "ACVP_REAL" "no production adapter test target supplied; fixture tests are not ACVP conformance"
+fi
+
+if [[ "${RUN_LIVE_TLS:-0}" == "1" ]]; then
+  if (PQC_PROBE_LOG_DIR="$OUT_DIR" zsh "$PQC_DIR/probe_pqc_tls_govcloud.zsh") \
+      >"$OUT_DIR/tls_probe_report.log" 2>&1; then
+    mark "TLS_LIVE" "PASS" "default and forced hybrid TLS probes passed"
+    print "PASS TLS_LIVE"
+  else
+    local_result=$?
+    mark "TLS_LIVE" "FAIL" "probe exit $local_result"
+    print -u2 "FAIL TLS_LIVE (exit $local_result; see $OUT_DIR/tls_probe_report.log)"
+  fi
+else
+  not_run "TLS_LIVE" "RUN_LIVE_TLS is not 1; no network connections were attempted"
+fi
+
+if [[ -n "${PQC_CLOUDTRAIL_JSON:-}" ]]; then
+  if [[ -z "${PQC_CLOUDTRAIL_START:-}" || -z "${PQC_CLOUDTRAIL_END:-}" ]]; then
+    mark "CLOUDTRAIL" "FAIL" "explicit UTC start and end bounds are required"
+    print -u2 "FAIL CLOUDTRAIL: explicit window required"
+  else
+    run_step "CLOUDTRAIL" "cloudtrail_audit.log" "$PYTHON" \
+      "$COMPLIANCE/audit_pqc_cloudtrail.py" "$PQC_CLOUDTRAIL_JSON" \
+      --event-source "${PQC_CLOUDTRAIL_EVENT_SOURCE:-s3.amazonaws.com}" \
+      --start-utc "$PQC_CLOUDTRAIL_START" --end-utc "$PQC_CLOUDTRAIL_END" \
+      --report "$OUT_DIR/cloudtrail_audit_report.json"
+  fi
+else
+  not_run "CLOUDTRAIL" "no CloudTrail export supplied; no AWS lookup was attempted"
+fi
+
+"$PYTHON" "$COMPLIANCE/write_pqc_run_status.py" \
+  --checks "$CHECKS" \
+  --cbom-report "$OUT_DIR/cbom_gate_report.json" \
+  --output "$OUT_DIR/pqc_finalization_status.json" \
+  >"$OUT_DIR/finalization_status.log" 2>&1
+"$PYTHON" "$COMPLIANCE/write_pqc_sha256_manifest.py" "$OUT_DIR"
+
+print "Evidence directory: $OUT_DIR"
+if ! "$PYTHON" -c 'import sys; bad=any(len(row.split("\t",2)) != 3 or row.split("\t",2)[1] == "FAIL" for row in open(sys.argv[1])); raise SystemExit(1 if bad else 0)' \
+    "$CHECKS"; then
+  print -u2 "LOCAL GATE FAILURE: inspect the per-gate logs; evidence is not finalizable."
+  exit 2
+fi
+if [[ "$DRY_RUN" == "1" ]]; then
+  print "DRY RUN: no AWS calls or live network probes unless RUN_LIVE_TLS=1."
+  print "This run is not production-finalizable when any required gate is NOT_RUN."
+  exit 0
+fi
+
+if ! "$PYTHON" -c 'import json,sys; raise SystemExit(0 if json.load(open(sys.argv[1]))["finalizable"] else 1)' \
+    "$OUT_DIR/pqc_finalization_status.json"; then
+  print -u2 "FINALIZATION INCOMPLETE: required evidence is missing or failed; AWS upload refused."
+  exit 3
+fi
+
+if [[ "$PQC_ARCHIVE" == "1" ]]; then
+  : "${AWS_PROFILE:?Set AWS_PROFILE to an explicitly authenticated GovCloud profile}"
+  : "${PQC_AWS_REGION:?Set PQC_AWS_REGION explicitly}"
+  : "${PQC_AWS_ACCOUNT:?Set the expected 12-digit AWS account explicitly}"
+  : "${PQC_S3_BUCKET:?Set the target bucket explicitly}"
+  : "${PQC_S3_PREFIX:?Set a unique relative S3 prefix explicitly}"
+  : "${PQC_RETAIN_UNTIL:?Set the approved UTC COMPLIANCE retention date explicitly}"
+  : "${PQC_ARCHIVE_RECEIPT:?Set a new receipt path outside the evidence directory}"
+  : "${PQC_ACCEPT_IRREVERSIBLE_COMPLIANCE:?Set exact acknowledgement string}"
+  "$PYTHON" "$COMPLIANCE/archive_pqc_run.py" \
+    --run-dir "$OUT_DIR" --run-id "$RUN_ID" \
+    --profile "$AWS_PROFILE" --region "$PQC_AWS_REGION" \
+    --account "$PQC_AWS_ACCOUNT" --bucket "$PQC_S3_BUCKET" \
+    --prefix "$PQC_S3_PREFIX" --retain-until "$PQC_RETAIN_UNTIL" \
+    --receipt "$PQC_ARCHIVE_RECEIPT" \
+    --acknowledgement "$PQC_ACCEPT_IRREVERSIBLE_COMPLIANCE"
+else
+  print "Gates passed, but no archive requested (PQC_ARCHIVE=0)."
+fi

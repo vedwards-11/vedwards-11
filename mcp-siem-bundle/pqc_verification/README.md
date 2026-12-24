@@ -56,18 +56,20 @@ negotiates the same hybrid group. Run:
 ```zsh
 chmod +x probe_pqc_tls_govcloud.zsh
 ./probe_pqc_tls_govcloud.zsh
-./probe_pqc_tls_govcloud.zsh --cloudtrail /path/to/CloudTrail.json
+./probe_pqc_tls_govcloud.zsh --cloudtrail /path/to/CloudTrail.json \
+  --start-utc 2026-12-24T00:00:00Z --end-utc 2026-12-25T00:00:00Z
 ```
 
-The script verifies service certificates and stops on an unreadable/invalid
-trust setup. It records default and forced X25519MLKEM768 handshakes, the actual
-peer temporary key where OpenSSL exposes it, exit status and the responder.
-A default hybrid negotiation **does not prove** that a forced client cannot
-downgrade: this script only records forced support.
+The script verifies service certificates and hostnames and stops on an
+unreadable/invalid trust setup. It records complete default and forced
+X25519MLKEM768 handshakes and preserves each OpenSSL transcript. Requiring both
+negotiations to report the exact group prevents a classical default handshake
+from being mislabeled as deployed hybrid TLS. The probe does not test a real
+downgrade attack or prove that other clients cannot downgrade.
 
 CloudTrail TLS fields are not a portable key-exchange inventory and may be absent
 or unverifiable. The optional audit script reports only explicit non-PQ
-`tlsDetails.keyExchangeAlgorithm` values, counts unknown/missing coverage and
+`tlsDetails.keyExchange` values, counts unknown/missing coverage and
 never converts missing observations into "PQ negotiated."
 
 The script does not add AWS API calls and does not claim that AWS endpoints
