@@ -13,7 +13,7 @@ cd "$APP_DIR"
 # Require an explicit account to avoid deploying to the wrong project.
 EXPECTED_ACCOUNT="${EXPECTED_ACCOUNT:?Set EXPECTED_ACCOUNT to the intended AWS project ID}"
 
-export AWS_CONFIG_FILE="${AWS_CONFIG_FILE:-$HOME/.aws/config.bak-20261221T113725Z}"
+export AWS_CONFIG_FILE="${AWS_CONFIG_FILE:-$HOME/.aws/config}"
 export AWS_PROFILE="${AWS_PROFILE:-agent-toolkit-new}"
 export AWS_REGION="${AWS_REGION:-us-east-2}"
 
