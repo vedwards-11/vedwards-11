@@ -52,7 +52,8 @@ def write_fixture(root: Path, folder: str, prompt: dict, expected: dict) -> tupl
 
 @pytest.fixture
 def pinned_acvp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    acvp.ACVP_ROOT = tmp_path
+    monkeypatch.setattr(acvp, "ACVP_ROOT", tmp_path)
+    monkeypatch.setattr(acvp, "PIN_MANIFEST", None)
     acvp.PINNED_VECTOR_DIGESTS.clear()
     root = tmp_path
     pins = {}
