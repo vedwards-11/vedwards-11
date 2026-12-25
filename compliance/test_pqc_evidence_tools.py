@@ -207,6 +207,7 @@ exit 2
     def test_acvp_finalizer_requires_all_suites_and_pinned_vectors(self):
         junit = self.root / "junit.xml"
         pins = self.root / "pins.json"
+        adapter = self.root / "adapter.json"
         cases = "".join(f'<testcase name="{name}"/>' for name in sorted(EXPECTED_TESTS))
         junit.write_text(f"<testsuite>{cases}</testsuite>")
         digests = {
@@ -216,9 +217,15 @@ exit 2
         }
         pins.write_text(json.dumps({"vector_sha256": digests,
                                     "pin_manifest_sha256": "b" * 64}))
-        self.assertTrue(validate_acvp(junit, pins)["passed"])
+        adapter.write_text(json.dumps({
+            "module": "application.pqc_adapter",
+            "factory": "create_pqc_adapter",
+            "source_file": "pqc_adapter.py",
+            "source_sha256": "c" * 64,
+        }))
+        self.assertTrue(validate_acvp(junit, pins, adapter)["passed"])
         junit.write_text("<testsuite><testcase name='test_fips203_ml_kem_keygen'/></testsuite>")
-        self.assertFalse(validate_acvp(junit, pins)["passed"])
+        self.assertFalse(validate_acvp(junit, pins, adapter)["passed"])
 
 
 if __name__ == "__main__":

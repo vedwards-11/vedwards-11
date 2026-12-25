@@ -26,7 +26,7 @@ EXPECTED_FOLDERS = {
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 
 
-def validate(junit: Path, pins: Path) -> dict:
+def validate(junit: Path, pins: Path, adapter_report: Path) -> dict:
     findings = []
     try:
         root = ET.parse(junit).getroot()
@@ -56,11 +56,34 @@ def validate(junit: Path, pins: Path) -> dict:
     if not isinstance(report.get("pin_manifest_sha256"), str) or not HEX.fullmatch(
             report["pin_manifest_sha256"]):
         findings.append("Pin manifest digest is missing or invalid")
+    try:
+        adapter = json.loads(adapter_report.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {
+            "passed": False,
+            "test_case_count": len(cases),
+            "vector_file_count": len(vector_hashes),
+            "pin_manifest_sha256": report.get("pin_manifest_sha256"),
+            "findings": findings + ["Production adapter identity report is missing or malformed"],
+            "scope": "JUnit completeness and input digests do not independently certify a crypto implementation",
+        }
+    if (not isinstance(adapter, dict)
+            or not isinstance(adapter.get("module"), str)
+            or not adapter["module"]
+            or not isinstance(adapter.get("factory"), str)
+            or not adapter["factory"]
+            or not isinstance(adapter.get("source_file"), str)
+            or not adapter["source_file"]
+            or not isinstance(adapter.get("source_sha256"), str)
+            or not HEX.fullmatch(adapter["source_sha256"])):
+        findings.append("Production adapter identity report is incomplete")
     return {
         "passed": not findings,
         "test_case_count": len(cases),
         "vector_file_count": len(vector_hashes),
         "pin_manifest_sha256": report.get("pin_manifest_sha256"),
+        "adapter_module": adapter.get("module") if isinstance(adapter, dict) else None,
+        "adapter_source_sha256": adapter.get("source_sha256") if isinstance(adapter, dict) else None,
         "findings": findings,
         "scope": "JUnit completeness and input digests do not independently certify a crypto implementation",
     }
@@ -70,9 +93,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--junit", type=Path, required=True)
     parser.add_argument("--pins", type=Path, required=True)
+    parser.add_argument("--adapter-report", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
-    result = validate(args.junit, args.pins)
+    result = validate(args.junit, args.pins, args.adapter_report)
     args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 2
