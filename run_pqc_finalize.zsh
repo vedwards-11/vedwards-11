@@ -56,6 +56,40 @@ mark() {
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$CHECKS"
 }
 
+snapshot_error=""
+snapshot_file() {
+  local source="$1"
+  local destination="$2"
+  snapshot_error=""
+
+  if [[ ! -f "$source" || -L "$source" ]]; then
+    snapshot_error="snapshot source is not a regular non-symlink file"
+    return 1
+  fi
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    snapshot_error="snapshot destination already exists"
+    return 1
+  fi
+  if cp "$source" "$destination"; then
+    if [[ -f "$destination" && ! -L "$destination" ]]; then
+      return 0
+    fi
+    snapshot_error="snapshot destination is not a regular non-symlink file"
+  else
+    local result=$?
+    snapshot_error="snapshot copy failed (exit $result)"
+  fi
+
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    if rm -f -- "$destination"; then
+      snapshot_error="$snapshot_error; partial destination removed"
+    else
+      snapshot_error="$snapshot_error; partial destination cleanup failed"
+    fi
+  fi
+  return 1
+}
+
 run_step() {
   local gate="$1"
   local logfile="$2"
@@ -82,13 +116,18 @@ OSCAL_SNAPSHOT="$OUT_DIR/pqc_testing_oscal_component.json"
   print -u2 "ERROR: CBOM not found: $CBOM_INPUT"
   exit 1
 }
-cp "$OSCAL_SOURCE" "$OSCAL_SNAPSHOT"
-
 run_step "CBOM_SNAPSHOT" "cbom_snapshot.log" "$PYTHON" \
   "$COMPLIANCE/snapshot_pqc_cbom.py" \
   --cbom "$CBOM_INPUT" \
   --evidence-root "${PQC_EVIDENCE_ROOT:-$ROOT}" \
   --out-dir "$OUT_DIR"
+
+if snapshot_file "$OSCAL_SOURCE" "$OSCAL_SNAPSHOT"; then
+  OSCAL_SNAPSHOT_READY=1
+else
+  OSCAL_SNAPSHOT_READY=0
+  print -u2 "FAIL OSCAL snapshot: $snapshot_error"
+fi
 
 CBOM_SOURCE="$OUT_DIR/pqc_cbom.json"
 cbom_args=("$COMPLIANCE/gate_pqc_cbom.py" "$CBOM_SOURCE"
@@ -121,11 +160,21 @@ else
 fi
 
 if command -v oscal-cli >/dev/null 2>&1; then
-  run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli validate "$OSCAL_SNAPSHOT"
+  if [[ "$OSCAL_SNAPSHOT_READY" == "1" ]]; then
+    run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli validate "$OSCAL_SNAPSHOT"
+  else
+    mark "OSCAL_SCHEMA" "FAIL" "OSCAL snapshot unavailable"
+    print -u2 "FAIL OSCAL_SCHEMA: OSCAL snapshot unavailable"
+  fi
 else
-  not_run "OSCAL_SCHEMA" "oscal-cli is unavailable; JSON parsing is not OSCAL schema validation"
-  run_step "OSCAL_JSON_SYNTAX" "oscal_json_syntax.log" \
-    "$PYTHON" -m json.tool "$OSCAL_SNAPSHOT"
+  if [[ "$OSCAL_SNAPSHOT_READY" == "1" ]]; then
+    not_run "OSCAL_SCHEMA" "oscal-cli is unavailable; JSON parsing is not OSCAL schema validation"
+    run_step "OSCAL_JSON_SYNTAX" "oscal_json_syntax.log" \
+      "$PYTHON" -m json.tool "$OSCAL_SNAPSHOT"
+  else
+    mark "OSCAL_SCHEMA" "FAIL" "OSCAL snapshot unavailable"
+    print -u2 "FAIL OSCAL_SCHEMA: OSCAL snapshot unavailable"
+  fi
 fi
 
 if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
@@ -140,50 +189,70 @@ if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
   elif ! "$PYTHON" -c 'import pytest' >/dev/null 2>&1; then
     not_run "ACVP_REAL" "pytest unavailable; production ACVP suite was not run"
   elif [[ ! -d "${ACVP_ROOT:A}" || ! -f "${ACVP_PIN_MANIFEST:A}" ||
+          -L "${ACVP_PIN_MANIFEST:A}" ||
           ! -f "${PQC_ACVP_TEST_TARGET:A}" ||
-          ! -f "$PQC_DIR/production_adapter_loader.py" ]]; then
+          -L "${PQC_ACVP_TEST_TARGET:A}" ||
+          ! -f "$PQC_DIR/production_adapter_loader.py" ||
+          -L "$PQC_DIR/production_adapter_loader.py" ]]; then
     mark "ACVP_REAL" "FAIL" \
       "ACVP root, pin manifest, replay target or adapter loader is missing"
     print -u2 "FAIL ACVP_REAL: vector root, pin manifest, replay target or adapter loader missing"
   else
     ACVP_ROOT_ABS="${ACVP_ROOT:A}"
     ACVP_PIN_MANIFEST_ABS="${ACVP_PIN_MANIFEST:A}"
-    ACVP_TARGET="${PQC_ACVP_TEST_TARGET:A}"
+    ACVP_TARGET="$PQC_ACVP_TEST_TARGET"
     ACVP_PLUGIN="$PQC_DIR/production_adapter_loader.py"
-    cp "$ACVP_PIN_MANIFEST_ABS" "$OUT_DIR/acvp_input_pin_manifest.json"
-    cp "$ACVP_PLUGIN" "$OUT_DIR/acvp_adapter_plugin.py"
-    print -r -- "$PQC_PRODUCTION_ADAPTER_MODULE" > "$OUT_DIR/acvp_adapter_module.txt"
-    print -r -- "${PQC_PRODUCTION_ADAPTER_FACTORY:-create_pqc_adapter}" \
-      > "$OUT_DIR/acvp_adapter_factory.txt"
-    if [[ -n "${ACVP_SOURCE_COMMIT:-}" ]]; then
-      print -r -- "$ACVP_SOURCE_COMMIT" > "$OUT_DIR/acvp_source_commit.txt"
+    ACVP_REPLAY_COPY="$OUT_DIR/test_pqc_acvp_replay.py"
+    ACVP_PIN_COPY="$OUT_DIR/acvp_input_pin_manifest.json"
+    ACVP_PLUGIN_COPY="$OUT_DIR/acvp_adapter_plugin.py"
+    ACVP_COPY_FAILURES=()
+    if ! snapshot_file "$ACVP_PIN_MANIFEST_ABS" "$ACVP_PIN_COPY"; then
+      ACVP_COPY_FAILURES+=("pin manifest: $snapshot_error")
     fi
-    if (cd "$OUT_DIR" &&
-        PYTHONPATH="$OUT_DIR:${PQC_DIR}${PYTHONPATH:+:$PYTHONPATH}" \
-          PYTHONDONTWRITEBYTECODE=1 \
-          ACVP_ROOT="$ACVP_ROOT_ABS" ACVP_PIN_MANIFEST="$OUT_DIR/acvp_input_pin_manifest.json" \
-          ACVP_PIN_REPORT="$OUT_DIR/acvp_vector_digests.json" \
-          ACVP_ADAPTER_REPORT="$OUT_DIR/acvp_adapter_report.json" \
-          "$PYTHON" -m pytest -v -p no:cacheprovider -p acvp_adapter_plugin \
-          --junitxml="$OUT_DIR/junit-acvp.xml" \
-          "$ACVP_TARGET") >"$OUT_DIR/acvp_tests.log" 2>&1; then
-      if "$PYTHON" "$COMPLIANCE/validate_acvp_evidence.py" \
-          --junit "$OUT_DIR/junit-acvp.xml" \
-          --pins "$OUT_DIR/acvp_vector_digests.json" \
-          --adapter-report "$OUT_DIR/acvp_adapter_report.json" \
-          --report "$OUT_DIR/acvp_evidence_validation.json" \
-          >"$OUT_DIR/acvp_evidence_validation.log" 2>&1; then
-        mark "ACVP_REAL" "PASS" "five pinned production adapter suites passed"
-        print "PASS ACVP_REAL"
+    if ! snapshot_file "$ACVP_PLUGIN" "$ACVP_PLUGIN_COPY"; then
+      ACVP_COPY_FAILURES+=("adapter plugin: $snapshot_error")
+    fi
+    if ! snapshot_file "$ACVP_TARGET" "$ACVP_REPLAY_COPY"; then
+      ACVP_COPY_FAILURES+=("replay harness: $snapshot_error")
+    fi
+
+    if (( ${#ACVP_COPY_FAILURES} )); then
+      mark "ACVP_REAL" "FAIL" "${(j:; :)ACVP_COPY_FAILURES}"
+      print -u2 "FAIL ACVP_REAL: ${(j:; :)ACVP_COPY_FAILURES}"
+    else
+      print -r -- "$PQC_PRODUCTION_ADAPTER_MODULE" > "$OUT_DIR/acvp_adapter_module.txt"
+      print -r -- "${PQC_PRODUCTION_ADAPTER_FACTORY:-create_pqc_adapter}" \
+        > "$OUT_DIR/acvp_adapter_factory.txt"
+      if [[ -n "${ACVP_SOURCE_COMMIT:-}" ]]; then
+        print -r -- "$ACVP_SOURCE_COMMIT" > "$OUT_DIR/acvp_source_commit.txt"
+      fi
+      if (cd "$OUT_DIR" &&
+          PYTHONPATH="$OUT_DIR:${PQC_DIR}${PYTHONPATH:+:$PYTHONPATH}" \
+            PYTHONDONTWRITEBYTECODE=1 \
+            ACVP_ROOT="$ACVP_ROOT_ABS" ACVP_PIN_MANIFEST="$ACVP_PIN_COPY" \
+            ACVP_PIN_REPORT="$OUT_DIR/acvp_vector_digests.json" \
+            ACVP_ADAPTER_REPORT="$OUT_DIR/acvp_adapter_report.json" \
+            "$PYTHON" -m pytest -v -p no:cacheprovider -p acvp_adapter_plugin \
+            --junitxml="$OUT_DIR/junit-acvp.xml" \
+            "$ACVP_REPLAY_COPY") >"$OUT_DIR/acvp_tests.log" 2>&1; then
+        if "$PYTHON" "$COMPLIANCE/validate_acvp_evidence.py" \
+            --junit "$OUT_DIR/junit-acvp.xml" \
+            --pins "$OUT_DIR/acvp_vector_digests.json" \
+            --adapter-report "$OUT_DIR/acvp_adapter_report.json" \
+            --report "$OUT_DIR/acvp_evidence_validation.json" \
+            >"$OUT_DIR/acvp_evidence_validation.log" 2>&1; then
+          mark "ACVP_REAL" "PASS" "five pinned production adapter suites passed using retained harness copy"
+          print "PASS ACVP_REAL"
+        else
+          local_result=$?
+          mark "ACVP_REAL" "FAIL" "ACVP evidence validation exit $local_result"
+          print -u2 "FAIL ACVP_REAL evidence validation (exit $local_result)"
+        fi
       else
         local_result=$?
-        mark "ACVP_REAL" "FAIL" "ACVP evidence validation exit $local_result"
-        print -u2 "FAIL ACVP_REAL evidence validation (exit $local_result)"
+        mark "ACVP_REAL" "FAIL" "pytest exit $local_result"
+        print -u2 "FAIL ACVP_REAL (exit $local_result; see $OUT_DIR/acvp_tests.log)"
       fi
-    else
-      local_result=$?
-      mark "ACVP_REAL" "FAIL" "pytest exit $local_result"
-      print -u2 "FAIL ACVP_REAL (exit $local_result; see $OUT_DIR/acvp_tests.log)"
     fi
   fi
 else
@@ -211,8 +280,10 @@ if [[ -n "${PQC_CLOUDTRAIL_JSON:-}" ]]; then
   elif [[ ! -f "$PQC_CLOUDTRAIL_JSON" || -L "$PQC_CLOUDTRAIL_JSON" ]]; then
     mark "CLOUDTRAIL" "FAIL" "CloudTrail export must be a regular non-symlink file"
     print -u2 "FAIL CLOUDTRAIL: export is missing, non-regular or a symlink"
+  elif ! snapshot_file "$PQC_CLOUDTRAIL_JSON" "$OUT_DIR/cloudtrail_input.json"; then
+    mark "CLOUDTRAIL" "FAIL" "$snapshot_error"
+    print -u2 "FAIL CLOUDTRAIL: $snapshot_error"
   else
-    cp "$PQC_CLOUDTRAIL_JSON" "$OUT_DIR/cloudtrail_input.json"
     run_step "CLOUDTRAIL" "cloudtrail_audit.log" "$PYTHON" \
       "$COMPLIANCE/audit_pqc_cloudtrail.py" "$OUT_DIR/cloudtrail_input.json" \
       --event-source "${PQC_CLOUDTRAIL_EVENT_SOURCE:-s3.amazonaws.com}" \

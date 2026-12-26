@@ -23,6 +23,14 @@ schema validation NOT_RUN unless their real inputs and tools are supplied.
 It may still finish locally with `finalizable: false`; that is an honest
 dry-run success, not deployment completion.
 
+The finalizer retains and runs a copy of the ACVP replay harness alongside its
+copied adapter plugin and pin manifest. OSCAL, ACVP, and CloudTrail snapshot
+sources must be regular non-symlink files as checked by the runner, although
+the ACVP pin manifest path is resolved before that check and may be configured
+through a symlink. A failed copy is recorded against its gate, removal of any
+partial destination is attempted, and independent evidence gates continue to
+run.
+
 The parent `mcp-siem-bundle/.venv` must also have the pinned `rfc8785`
 dependency for the existing MCP regression tests. No dependencies are
 installed or upgraded automatically by the finalizer.

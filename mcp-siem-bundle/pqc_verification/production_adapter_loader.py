@@ -70,6 +70,6 @@ def pqc_adapter() -> Any:
         pytest.fail("ACVP_ADAPTER_REPORT is required to bind the loaded adapter source")
     return load_adapter(
         os.environ.get("PQC_PRODUCTION_ADAPTER_MODULE", "").strip(),
-        os.environ.get("PQC_PRODUCTION_ADAPTER_FACTORY", "create_pqc_adapter").strip(),
+        (os.environ.get("PQC_PRODUCTION_ADAPTER_FACTORY") or "create_pqc_adapter").strip(),
         Path(report_path),
     )
