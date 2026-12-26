@@ -23,9 +23,204 @@ schema validation NOT_RUN unless their real inputs and tools are supplied.
 It may still finish locally with `finalizable: false`; that is an honest
 dry-run success, not deployment completion.
 
+The finalizer retains and runs a copy of the ACVP replay harness alongside its
+copied adapter plugin and pin manifest. OSCAL, ACVP, and CloudTrail snapshot
+sources must be regular non-symlink files, including the ACVP pin manifest.
+The snapshot copy opens each source without following a final-component symlink
+and creates each destination exclusively; parent directory symlinks are not
+prohibited. A failed copy is recorded against its gate, removal of any partial
+destination is attempted, and independent evidence gates continue to run.
+
 The parent `mcp-siem-bundle/.venv` must also have the pinned `rfc8785`
 dependency for the existing MCP regression tests. No dependencies are
 installed or upgraded automatically by the finalizer.
+
+## macOS operator sequence for real evidence
+
+Tool installation is only a prerequisite; it does not produce evidence or
+clear a gate. The commands below assume the repository root is
+`~/vedwards-11-pr4`, Homebrew `openssl@3` is installed, and the official
+CycloneDX and OSCAL CLIs are on `PATH`. They never enable S3 archival.
+
+### Prepare candidate ACVP inputs
+
+```zsh
+cd ~/vedwards-11-pr4
+set -euo pipefail
+export PATH="$HOME/.oscal-cli/bin:$PATH"
+
+ACVP_INPUT_DIR="$PWD/artifacts/acvp-input-$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$ACVP_INPUT_DIR"
+
+if [[ ! -d acvp_vectors/.git ]]; then
+  git clone --depth 1 --filter=blob:none --sparse \
+    https://github.com/usnistgov/ACVP-Server.git acvp_vectors
+fi
+git -C acvp_vectors sparse-checkout set \
+  gen-val/json-files/ML-KEM-keyGen-FIPS203 \
+  gen-val/json-files/ML-KEM-encapDecap-FIPS203 \
+  gen-val/json-files/ML-DSA-keyGen-FIPS204 \
+  gen-val/json-files/ML-DSA-sigGen-FIPS204 \
+  gen-val/json-files/ML-DSA-sigVer-FIPS204
+
+export ACVP_ROOT="$PWD/acvp_vectors/gen-val/json-files"
+export ACVP_SOURCE_COMMIT="$(git -C acvp_vectors rev-parse HEAD)"
+export ACVP_PIN_MANIFEST="$ACVP_INPUT_DIR/acvp-vector-pins.json"
+python3 - "$ACVP_ROOT" "$ACVP_PIN_MANIFEST" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+output = Path(sys.argv[2])
+families = (
+    "ML-KEM-keyGen-FIPS203",
+    "ML-KEM-encapDecap-FIPS203",
+    "ML-DSA-keyGen-FIPS204",
+    "ML-DSA-sigGen-FIPS204",
+    "ML-DSA-sigVer-FIPS204",
+)
+files = {}
+for family in families:
+    for filename in ("prompt.json", "expectedResults.json"):
+        path = root / family / filename
+        if not path.is_file():
+            raise SystemExit(f"Required ACVP file missing: {path}")
+        files[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+output.write_text(json.dumps({"files": files}, indent=2) + "\n", encoding="utf-8")
+print(f"Pinned {len(files)} ACVP input files")
+PY
+git -C acvp_vectors rev-parse HEAD > "$ACVP_INPUT_DIR/acvp-source-commit.txt"
+```
+
+The clone and sparse-checkout above are only candidate vector acquisition, not
+an approved corpus. The current default branch may contain external ML-DSA
+signature or verification groups that the replay harness deliberately rejects;
+the gate will fail if those unsupported groups are present. Do not filter or
+skip such cases. An operator must obtain and document organization- or
+provenance-approved compatible corpus material before setting `ACVP_ROOT`,
+and verify the exact commit and pin manifest. No compatible approved corpus is
+identified by this repository, and this recipe does not guarantee that
+`ACVP_REAL` can pass.
+
+The generated hashes detect later changes but do not independently authenticate
+the upstream vectors. Verify the repository, exact commit and hashes against
+your organization-approved NIST corpus provenance before using them as pins.
+The `ACVP_REAL` target must be an integration test whose `pqc_adapter` fixture
+calls the actual production API. `liboqs-python` being installed, or running
+the synthetic fixture tests, is not that adapter and cannot clear this gate.
+
+### Supply production inputs and run gates without archiving
+
+Set these paths to the actual production adapter and evidence on the Mac.
+The production CBOM must classify every required asset as
+`production-observed` and reference a real evidence file plus its SHA-256;
+do not edit the checked-in design CBOM to claim observation.
+
+```zsh
+export OPENSSL_BIN="$(brew --prefix openssl@3)/bin/openssl"
+export PQC_CBOM_PATH="/absolute/path/to/production-observed-cbom.json"
+export PQC_EVIDENCE_ROOT="/absolute/path/to/production-evidence-root"
+export PQC_ACVP_TEST_TARGET="$PWD/mcp-siem-bundle/pqc_verification/test_pqc_acvp_replay.py"
+export PQC_PRODUCTION_ADAPTER_MODULE="your_application.crypto.pqc_acvp_adapter"
+export PQC_PRODUCTION_ADAPTER_FACTORY="create_pqc_adapter"
+export PYTHONPATH="/absolute/path/to/your/application/python/source${PYTHONPATH:+:$PYTHONPATH}"
+export ACVP_ROOT="$PWD/acvp_vectors/gen-val/json-files"
+
+export PQC_CLOUDTRAIL_JSON="/absolute/path/to/scoped-s3-cloudtrail-export.json"
+export PQC_CLOUDTRAIL_START="$(date -u -v-24H +%Y-%m-%dT%H:%M:%SZ)"
+export PQC_CLOUDTRAIL_END="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+export PQC_CLOUDTRAIL_EVENT_SOURCE="s3.amazonaws.com"
+
+"$OPENSSL_BIN" version
+"$OPENSSL_BIN" list -tls-groups -tls1_3 | grep -i X25519MLKEM768
+RUN_LIVE_TLS=1 DRY_RUN=0 PQC_ARCHIVE=0 ./run_pqc_finalize.zsh
+```
+
+`DRY_RUN=0` here enables the production CBOM policy check; with
+`PQC_ARCHIVE=0`, this command does not upload to AWS. `RUN_LIVE_TLS=1` makes
+real TLS connections to the three default GovCloud endpoints. Run it only on
+an approved network and retain the generated `artifacts/pqc_run_*/` directory.
+The finalizer tests `default` and forced hybrid negotiation, verifies
+certificates/hostnames, and saves endpoint transcripts. `pipefail` is already
+enabled in the runner; do not pipe away its exit status.
+
+For ACVP, the exact replay target in this repository is
+`mcp-siem-bundle/pqc_verification/test_pqc_acvp_replay.py`. The runner's
+`production_adapter_loader.py` is a bridge: it imports the application-owned
+module named by `PQC_PRODUCTION_ADAPTER_MODULE`, calls the configured factory,
+checks every required protocol method, and records the module source SHA-256.
+This keeps production-specific implementation outside the audit repository
+while still running its actual adapter against the pinned vector corpus.
+The adapter must implement the `PQCAdapter` protocol declared by the replay
+target by calling the actual production cryptographic API: ML-KEM keygen,
+encapsulation, decapsulation and key checks, plus ML-DSA keygen, signing and
+verification. The five tests then require passing JUnit cases and all ten
+prompt/expected-results vector-file digests. The repository intentionally
+does not contain or invent the application-specific calls. Include the
+deployed crypto library/binary identity and digest as separate CBOM evidence;
+the adapter source digest does not identify imported crypto binaries.
+`liboqs-python` by itself is a prototype API, not proof of the deployed
+application binding or a production-validated module, and cannot be used to
+claim production ACVP conformance in place of that adapter.
+
+The external factory must return an object implementing these methods with
+byte inputs/outputs and the parameter names shown:
+
+```python
+ml_kem_keygen_internal(param_set, d, z) -> (ek, dk)
+ml_kem_encaps_internal(param_set, ek, m) -> (ciphertext, shared_secret)
+ml_kem_decaps_internal(param_set, dk, ciphertext) -> shared_secret
+ml_kem_encap_key_check(param_set, ek) -> bool
+ml_kem_decap_key_check(param_set, dk) -> bool
+ml_dsa_keygen_internal(param_set, seed) -> (public_key, secret_key)
+ml_dsa_sign_internal(param_set, secret_key, message, rnd, deterministic) -> signature
+ml_dsa_verify_internal(param_set, public_key, message, signature) -> bool
+```
+
+The protocol deliberately exposes internal deterministic inputs (`d`, `z`,
+`m`, and `rnd`) because these replay suites compare exact ACVP outputs.
+If the production provider only exposes randomized public operations, do not
+fake these methods or synthesize passing JUnit results: that provider can have
+a separate API smoke/interoperability check, but it does not satisfy this
+ACVP replay gate.
+
+The runner invokes OSCAL validation as
+`oscal-cli validate <snapshot-file>`. Ensure the installed CLI is on `PATH`;
+the gate relies on its exit status, so verify the log if the executable is
+unfamiliar or prints usage rather than validating.
+
+### CloudTrail source must include the right event category
+
+Do **not** use `aws cloudtrail lookup-events` as an S3 traffic export:
+`LookupEvents`/Event history is for management and Insights events, not S3
+data-event history. S3 `tlsDetails.keyExchange` can appear in S3 management and
+data events, but data-event logging must have been configured on a trail or
+CloudTrail Lake event data store. Obtain the actual S3 data-event records from
+that configured source, preserve the original export, and set
+`PQC_CLOUDTRAIL_JSON` to a JSON export the audit accepts (`Records` or
+`Events`). Verify trail selectors/query scope and delivery coverage separately.
+A passing audit proves only that every matching event in the supplied export
+has the expected field and value; it cannot prove the export is complete.
+
+### Check the new run before considering archival
+
+```zsh
+RUN_DIR="$(ls -td artifacts/pqc_run_* | head -n 1)"
+jq '{finalizable, cbom_production_evidence, required_gates, checks}' \
+  "$RUN_DIR/pqc_finalization_status.json"
+jq -e '.finalizable == true and .cbom_production_evidence == true' \
+  "$RUN_DIR/pqc_finalization_status.json"
+shasum -a 256 "$RUN_DIR/pqc_verification_suite.sha256"
+```
+
+Proceed only if the status JSON says `finalizable: true`, production evidence
+is true, every required check is `PASS`, and the input provenance has been
+reviewed. A new successful schema check or TLS probe does not make the
+design-only CBOM production evidence. The finalizer snapshots the CloudTrail
+export and ACVP pin manifest into the run bundle so their exact bytes are
+hashed. It does not retain the CycloneDX CLI's schema.
 
 ## Gates and their evidentiary limits
 
@@ -39,23 +234,27 @@ installed or upgraded automatically by the finalizer.
   The runner snapshots each referenced evidence file into the run directory,
   rewrites the CBOM references to those copied bytes, and includes all copies
   and the source-CBOM digest in the final manifest.
-* **CBOM_SCHEMA:** when installed, `cyclonedx validate` checks the complete
-  CycloneDX JSON schema. The local policy gate is not a replacement for this
-  validator; missing CLI is recorded as NOT_RUN and prevents finalization.
+* **CBOM_SCHEMA:** `cyclonedx validate` checks the complete CycloneDX JSON
+  schema when the official CLI is installed. The repository does not provide
+  a trusted, pinned, self-contained fallback and the `check-jsonschema`/
+  `PQC_CYCLONEDX_SCHEMA` fallback is disabled. If the official CLI is absent,
+  this gate is `NOT_RUN`, not a pass. The local policy gate is not a replacement
+  for schema validation.
 * **CBOM_TESTS / MCP_TESTS / PQC_FIXTURE_TESTS:** local regression and synthetic
   fixtures; these do not test deployed cryptography.
 * **ACVP_REAL:** set `PQC_ACVP_TEST_TARGET`, `ACVP_ROOT` and
-  `ACVP_PIN_MANIFEST`. The target must execute all five replay functions from
+  `ACVP_PIN_MANIFEST`. `ACVP_SOURCE_COMMIT` is recorded when set. The target
+  must execute all five replay functions from
   `mcp-siem-bundle/pqc_verification/test_pqc_acvp_replay.py` using a fixture
   that wraps the actual application's production API. The finalizer also
   checks JUnit for exactly five passing, non-skipped tests and checks digests
   for all five vector families. A separate library provider certificate does
   not automatically validate your application binding, binary, configuration,
   or deployment.
-* **OSCAL_SCHEMA:** requires `oscal-cli validate <file>` to succeed. JSON
-  syntax alone is not OSCAL schema validation. Control mappings remain
-  proposals until checked against the selected catalog and implementation
-  evidence is assessed.
+* **OSCAL_SCHEMA:** requires
+  `oscal-cli validate <file>` to succeed. JSON syntax
+  alone is not OSCAL schema validation. Control mappings remain proposals until
+  checked against the selected catalog and implementation evidence is assessed.
 * **TLS_LIVE:** only attempted when `RUN_LIVE_TLS=1`. The probe requires OpenSSL
   3.5+, hostname and certificate verification, and both default and forced
   `X25519MLKEM768` handshakes. Supply a trust bundle with `PQC_CA_FILE` or
@@ -68,6 +267,9 @@ installed or upgraded automatically by the finalizer.
   `tlsDetails.keyExchange` field, rejects classical or missing observations,
   and hashes the supplied export. It cannot prove the export is complete or
   that CloudTrail was configured to deliver all expected data events.
+  `aws cloudtrail lookup-events` does not retrieve S3 data-event history;
+  use the configured trail's delivered logs or CloudTrail Lake when data-event
+  coverage is required.
 
 `DRY_RUN=0` executes configured evidence gates. It does **not** make missing
 gates pass. If any required evidence is absent or fails, the runner exits

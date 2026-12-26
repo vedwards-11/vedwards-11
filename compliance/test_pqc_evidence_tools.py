@@ -207,6 +207,7 @@ exit 2
     def test_acvp_finalizer_requires_all_suites_and_pinned_vectors(self):
         junit = self.root / "junit.xml"
         pins = self.root / "pins.json"
+        adapter = self.root / "adapter.json"
         cases = "".join(f'<testcase name="{name}"/>' for name in sorted(EXPECTED_TESTS))
         junit.write_text(f"<testsuite>{cases}</testsuite>")
         digests = {
@@ -216,9 +217,38 @@ exit 2
         }
         pins.write_text(json.dumps({"vector_sha256": digests,
                                     "pin_manifest_sha256": "b" * 64}))
-        self.assertTrue(validate_acvp(junit, pins)["passed"])
+        valid_adapter = {
+            "module": "application.pqc_adapter",
+            "factory": "create_pqc_adapter",
+            "source_file": "pqc_adapter.py",
+            "source_sha256": "c" * 64,
+        }
+        adapter.write_text(json.dumps(valid_adapter))
+        self.assertTrue(validate_acvp(junit, pins, adapter)["passed"])
+
+        adapter.unlink()
+        self.assertFalse(validate_acvp(junit, pins, adapter)["passed"])
+
+        for content in ("{broken", "[]"):
+            with self.subTest(adapter_content=content):
+                adapter.write_text(content)
+                self.assertFalse(validate_acvp(junit, pins, adapter)["passed"])
+
+        invalid_adapter_reports = [{}]
+        for field in valid_adapter:
+            missing = valid_adapter.copy()
+            del missing[field]
+            invalid_adapter_reports.extend((missing, valid_adapter | {field: ""}))
+        invalid_adapter_reports.append(
+            valid_adapter | {"source_sha256": "not-a-64-character-digest"})
+        for invalid_adapter in invalid_adapter_reports:
+            with self.subTest(invalid_adapter=invalid_adapter):
+                adapter.write_text(json.dumps(invalid_adapter))
+                self.assertFalse(validate_acvp(junit, pins, adapter)["passed"])
+
+        adapter.write_text(json.dumps(valid_adapter))
         junit.write_text("<testsuite><testcase name='test_fips203_ml_kem_keygen'/></testsuite>")
-        self.assertFalse(validate_acvp(junit, pins)["passed"])
+        self.assertFalse(validate_acvp(junit, pins, adapter)["passed"])
 
 
 if __name__ == "__main__":
