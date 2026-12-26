@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from archive_pqc_run import ACK, archive
+from archive_pqc_run import ACK, archive, aws_json
 from audit_pqc_cloudtrail import audit
 from validate_acvp_evidence import EXPECTED_FOLDERS, EXPECTED_TESTS, validate as validate_acvp
 from write_pqc_run_status import REQUIRED
@@ -79,7 +79,8 @@ class EvidenceToolTests(unittest.TestCase):
             prefix="evidence/pqc", retain_until="2099-01-01T00:00:00Z",
             receipt=self.root / "receipt.json", acknowledgement=ACK)
 
-    def _aws_responder(self, args, *, wrong_account=False, no_encryption=False):
+    def _aws_responder(self, args, *, wrong_account=False, no_encryption=False,
+                       legal_hold=None):
         def responder(profile, region, *operation):
             self.assertEqual(profile, args.profile)
             self.assertEqual(region, args.region)
@@ -111,6 +112,8 @@ class EvidenceToolTests(unittest.TestCase):
                         "ServerSideEncryption": "AES256",
                         "ObjectLockRetainUntilDate": args.retain_until,
                         "ContentLength": responder.length}
+            if command == ("s3api", "get-object-legal-hold"):
+                return {"LegalHold": {"Status": "OFF"}} if legal_hold is None else legal_hold
             self.fail(f"Unexpected AWS operation: {operation}")
         return responder
 
@@ -123,6 +126,105 @@ class EvidenceToolTests(unittest.TestCase):
         self.assertTrue(receipt["complete"])
         self.assertEqual(receipt["objects"][0]["version_id"], "synthetic-version")
         self.assertTrue(receipt["objects"][0]["verified"])
+
+    def test_archive_records_verified_legal_hold_status(self):
+        for hold_status in ("ON", "OFF"):
+            with self.subTest(hold_status=hold_status):
+                args = self._args(self._run_directory())
+                args.receipt = self.root / f"receipt-{hold_status}.json"
+                responder = self._aws_responder(
+                    args, legal_hold={"LegalHold": {"Status": hold_status}})
+                with patch("archive_pqc_run.aws_json", side_effect=responder) as aws:
+                    archive(args)
+                receipt = json.loads(args.receipt.read_text())
+                entry = receipt["objects"][0]
+                self.assertIs(receipt["complete"], True)
+                self.assertIs(entry["verified"], True)
+                self.assertEqual(entry["legal_hold_status"], hold_status)
+                self.assertEqual(entry["sha256_hex"],
+                                 base64.b64decode(entry["sha256_base64"]).hex())
+                self.assertEqual(entry["retention_mode"], "COMPLIANCE")
+                self.assertEqual(entry["retain_until"], args.retain_until)
+                aws.assert_any_call(
+                    args.profile, args.region, "s3api", "get-object-legal-hold",
+                    "--bucket", args.bucket, "--expected-bucket-owner", args.account,
+                    "--key", entry["key"], "--version-id", "synthetic-version")
+
+    def test_archive_rejects_unverified_legal_hold(self):
+        for index, response in enumerate(
+            ({}, {"LegalHold": {}}, {"LegalHold": {"Status": "UNKNOWN"}},
+             {"LegalHold": {"Status": []}}, {"LegalHold": None})
+        ):
+            with self.subTest(response=response):
+                args = self._args(self._run_directory())
+                args.receipt = self.root / f"receipt-invalid-{index}.json"
+                with patch("archive_pqc_run.aws_json",
+                           side_effect=self._aws_responder(args, legal_hold=response)):
+                    with self.assertRaisesRegex(ValueError, "Legal-hold status"):
+                        archive(args)
+                receipt = json.loads(args.receipt.read_text())
+                self.assertIs(receipt["complete"], False)
+                self.assertIs(receipt["objects"][0]["verified"], False)
+                self.assertEqual(receipt["objects"][0]["version_id"], "synthetic-version")
+
+    def test_archive_records_unset_legal_hold_as_off(self):
+        args = self._args(self._run_directory())
+        failure = subprocess.CalledProcessError(
+            1, ["aws", "s3api", "get-object-legal-hold"],
+            stderr=("An error occurred (NoSuchObjectLockConfiguration) when calling "
+                    "the GetObjectLegalHold operation: The specified object does not "
+                    "have a ObjectLock configuration"),
+        )
+        responder = self._aws_responder(args)
+
+        def responder_with_unset_hold(profile, region, *operation):
+            if operation[:2] == ("s3api", "get-object-legal-hold"):
+                return aws_json(profile, region, *operation)
+            return responder(profile, region, *operation)
+
+        with patch("archive_pqc_run.aws_json", side_effect=responder_with_unset_hold), patch(
+            "archive_pqc_run.subprocess.run", side_effect=failure
+        ):
+            archive(args)
+        receipt = json.loads(args.receipt.read_text())
+        entry = receipt["objects"][0]
+        self.assertIs(receipt["complete"], True)
+        self.assertIs(entry["verified"], True)
+        self.assertEqual(entry["legal_hold_status"], "OFF")
+        self.assertEqual(entry["version_id"], "synthetic-version")
+
+    def test_archive_propagates_other_legal_hold_errors(self):
+        for index, error in enumerate((
+            "An error occurred (AccessDenied) when calling the GetObjectLegalHold operation: denied",
+            "An error occurred (AccessDenied) when calling the GetObjectLegalHold operation: "
+            "NoSuchObjectLockConfiguration",
+            "An error occurred (NoSuchObjectLockConfiguration) when calling "
+            "the HeadObject operation: missing",
+        )):
+            with self.subTest(error=error):
+                args = self._args(self._run_directory())
+                args.receipt = self.root / f"receipt-error-{index}.json"
+                failure = subprocess.CalledProcessError(
+                    1, ["aws", "s3api", "get-object-legal-hold"], stderr=error,
+                )
+                responder = self._aws_responder(args)
+
+                def responder_with_denial(profile, region, *operation):
+                    if operation[:2] == ("s3api", "get-object-legal-hold"):
+                        return aws_json(profile, region, *operation)
+                    return responder(profile, region, *operation)
+
+                with patch("archive_pqc_run.aws_json", side_effect=responder_with_denial), patch(
+                    "archive_pqc_run.subprocess.run", side_effect=failure
+                ):
+                    with self.assertRaises(ValueError) as raised:
+                        archive(args)
+                self.assertIs(raised.exception.__cause__, failure)
+                self.assertIn(error, str(raised.exception))
+                receipt = json.loads(args.receipt.read_text())
+                self.assertIs(receipt["complete"], False)
+                self.assertIs(receipt["objects"][0]["verified"], False)
+                self.assertEqual(receipt["objects"][0]["version_id"], "synthetic-version")
 
     def test_archive_incomplete_or_tampered_never_calls_aws(self):
         for finalizable, tamper in ((False, False), (True, True)):

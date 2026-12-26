@@ -136,6 +136,8 @@ class PqcReviewFixTests(unittest.TestCase):
                     "ObjectLockRetainUntilDate": args.retain_until,
                     "ContentLength": responder.length,
                 }
+            if command == ("s3api", "get-object-legal-hold"):
+                return {"LegalHold": {"Status": "OFF"}}
             self.fail(f"Unexpected AWS operation: {operation}")
 
         with patch("archive_pqc_run.aws_json", side_effect=responder):

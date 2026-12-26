@@ -135,7 +135,7 @@ fi
 
 if command -v oscal-cli >/dev/null 2>&1; then
   if [[ "$OSCAL_SNAPSHOT_READY" == "1" ]]; then
-    run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli validate "$OSCAL_SNAPSHOT"
+    run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli component-definition validate "$OSCAL_SNAPSHOT"
   else
     mark "OSCAL_SCHEMA" "FAIL" "OSCAL snapshot unavailable"
     print -u2 "FAIL OSCAL_SCHEMA: OSCAL snapshot unavailable"
