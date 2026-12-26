@@ -167,29 +167,64 @@ class EvidenceToolTests(unittest.TestCase):
                 self.assertIs(receipt["objects"][0]["verified"], False)
                 self.assertEqual(receipt["objects"][0]["version_id"], "synthetic-version")
 
-    def test_archive_propagates_legal_hold_access_denied(self):
+    def test_archive_records_unset_legal_hold_as_off(self):
         args = self._args(self._run_directory())
         failure = subprocess.CalledProcessError(
             1, ["aws", "s3api", "get-object-legal-hold"],
-            stderr="An error occurred (AccessDenied)",
+            stderr=("An error occurred (NoSuchObjectLockConfiguration) when calling "
+                    "the GetObjectLegalHold operation: The specified object does not "
+                    "have a ObjectLock configuration"),
         )
         responder = self._aws_responder(args)
 
-        def responder_with_denial(profile, region, *operation):
+        def responder_with_unset_hold(profile, region, *operation):
             if operation[:2] == ("s3api", "get-object-legal-hold"):
                 return aws_json(profile, region, *operation)
             return responder(profile, region, *operation)
 
-        with patch("archive_pqc_run.aws_json", side_effect=responder_with_denial), patch(
+        with patch("archive_pqc_run.aws_json", side_effect=responder_with_unset_hold), patch(
             "archive_pqc_run.subprocess.run", side_effect=failure
         ):
-            with self.assertRaisesRegex(ValueError, "AccessDenied") as raised:
-                archive(args)
-        self.assertIs(raised.exception.__cause__, failure)
+            archive(args)
         receipt = json.loads(args.receipt.read_text())
-        self.assertIs(receipt["complete"], False)
-        self.assertIs(receipt["objects"][0]["verified"], False)
-        self.assertEqual(receipt["objects"][0]["version_id"], "synthetic-version")
+        entry = receipt["objects"][0]
+        self.assertIs(receipt["complete"], True)
+        self.assertIs(entry["verified"], True)
+        self.assertEqual(entry["legal_hold_status"], "OFF")
+        self.assertEqual(entry["version_id"], "synthetic-version")
+
+    def test_archive_propagates_other_legal_hold_errors(self):
+        for index, error in enumerate((
+            "An error occurred (AccessDenied) when calling the GetObjectLegalHold operation: denied",
+            "An error occurred (AccessDenied) when calling the GetObjectLegalHold operation: "
+            "NoSuchObjectLockConfiguration",
+            "An error occurred (NoSuchObjectLockConfiguration) when calling "
+            "the HeadObject operation: missing",
+        )):
+            with self.subTest(error=error):
+                args = self._args(self._run_directory())
+                args.receipt = self.root / f"receipt-error-{index}.json"
+                failure = subprocess.CalledProcessError(
+                    1, ["aws", "s3api", "get-object-legal-hold"], stderr=error,
+                )
+                responder = self._aws_responder(args)
+
+                def responder_with_denial(profile, region, *operation):
+                    if operation[:2] == ("s3api", "get-object-legal-hold"):
+                        return aws_json(profile, region, *operation)
+                    return responder(profile, region, *operation)
+
+                with patch("archive_pqc_run.aws_json", side_effect=responder_with_denial), patch(
+                    "archive_pqc_run.subprocess.run", side_effect=failure
+                ):
+                    with self.assertRaises(ValueError) as raised:
+                        archive(args)
+                self.assertIs(raised.exception.__cause__, failure)
+                self.assertIn(error, str(raised.exception))
+                receipt = json.loads(args.receipt.read_text())
+                self.assertIs(receipt["complete"], False)
+                self.assertIs(receipt["objects"][0]["verified"], False)
+                self.assertEqual(receipt["objects"][0]["version_id"], "synthetic-version")
 
     def test_archive_incomplete_or_tampered_never_calls_aws(self):
         for finalizable, tamper in ((False, False), (True, True)):

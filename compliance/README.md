@@ -303,10 +303,11 @@ version's server-side encryption.
 It rechecks every evidence hash, packages all listed evidence files (not merely
 the hash list), uses a conditional write, and checks the exact uploaded version,
 checksum, size, COMPLIANCE mode and retention date. It also reads and records
-the version's legal-hold status (`ON` or `OFF`) without changing it; missing
-status or denied access leaves the receipt incomplete. The principal needs
-permission to read the object's legal hold. It writes and fsyncs a separate
-partial receipt before upload and preserves it on failures.
+the version's legal-hold status (`ON` or `OFF`) without changing it. An explicit
+`NoSuchObjectLockConfiguration` response to the legal-hold read is recorded as
+`OFF` (unset); missing status or denied access leaves the receipt incomplete.
+The principal needs permission to read the object's legal hold. It writes and
+fsyncs a separate partial receipt before upload and preserves it on failures.
 
 COMPLIANCE retention is irreversible until expiration. A failed transfer can
 still leave a remote object; inspect remote versions and the receipt before any

@@ -245,11 +245,21 @@ def _archive_snapshot(args: argparse.Namespace, run_dir: Path) -> None:
                 or observed_time != retention
                 or head.get("ContentLength") != temp_path.stat().st_size):
             raise ValueError("Uploaded object checksum, size or retention did not verify")
-        hold = aws_json(
-            args.profile, args.region, "s3api", "get-object-legal-hold",
-            "--bucket", args.bucket, *owner, "--key", key,
-            "--version-id", version,
-        )
+        try:
+            hold = aws_json(
+                args.profile, args.region, "s3api", "get-object-legal-hold",
+                "--bucket", args.bucket, *owner, "--key", key,
+                "--version-id", version,
+            )
+        except ValueError as exc:
+            cause = exc.__cause__
+            if (not isinstance(cause, subprocess.CalledProcessError)
+                    or not re.match(
+                        r"\s*An error occurred \(NoSuchObjectLockConfiguration\) "
+                        r"when calling the GetObjectLegalHold operation:",
+                        _exception_detail(cause))):
+                raise
+            hold = {"LegalHold": {"Status": "OFF"}}
         legal_hold = hold.get("LegalHold")
         hold_status = legal_hold.get("Status") if isinstance(legal_hold, dict) else None
         if not isinstance(hold_status, str) or hold_status not in {"ON", "OFF"}:
