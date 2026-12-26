@@ -61,33 +61,7 @@ snapshot_file() {
   local source="$1"
   local destination="$2"
   snapshot_error=""
-
-  if [[ ! -f "$source" || -L "$source" ]]; then
-    snapshot_error="snapshot source is not a regular non-symlink file"
-    return 1
-  fi
-  if [[ -e "$destination" || -L "$destination" ]]; then
-    snapshot_error="snapshot destination already exists"
-    return 1
-  fi
-  if cp "$source" "$destination"; then
-    if [[ -f "$destination" && ! -L "$destination" ]]; then
-      return 0
-    fi
-    snapshot_error="snapshot destination is not a regular non-symlink file"
-  else
-    local result=$?
-    snapshot_error="snapshot copy failed (exit $result)"
-  fi
-
-  if [[ -e "$destination" || -L "$destination" ]]; then
-    if rm -f -- "$destination"; then
-      snapshot_error="$snapshot_error; partial destination removed"
-    else
-      snapshot_error="$snapshot_error; partial destination cleanup failed"
-    fi
-  fi
-  return 1
+  snapshot_error="$("$PYTHON" "$COMPLIANCE/snapshot_pqc_file.py" "$source" "$destination")"
 }
 
 run_step() {
@@ -177,6 +151,11 @@ else
   fi
 fi
 
+if [[ -n "${ACVP_PIN_MANIFEST:-}" ]]; then
+  ACVP_PIN_MANIFEST_ABS="$ACVP_PIN_MANIFEST"
+  [[ "$ACVP_PIN_MANIFEST_ABS" == /* ]] || ACVP_PIN_MANIFEST_ABS="$PWD/$ACVP_PIN_MANIFEST_ABS"
+fi
+
 if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
   if [[ -z "${ACVP_ROOT:-}" || -z "${ACVP_PIN_MANIFEST:-}" ||
         -z "${PQC_PRODUCTION_ADAPTER_MODULE:-}" ]]; then
@@ -188,8 +167,8 @@ if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
     print -u2 "FAIL ACVP_REAL: use mcp-siem-bundle/pqc_verification/test_pqc_acvp_replay.py"
   elif ! "$PYTHON" -c 'import pytest' >/dev/null 2>&1; then
     not_run "ACVP_REAL" "pytest unavailable; production ACVP suite was not run"
-  elif [[ ! -d "${ACVP_ROOT:A}" || ! -f "${ACVP_PIN_MANIFEST:A}" ||
-          -L "${ACVP_PIN_MANIFEST:A}" ||
+  elif [[ ! -d "${ACVP_ROOT:A}" || ! -f "$ACVP_PIN_MANIFEST_ABS" ||
+          -L "$ACVP_PIN_MANIFEST_ABS" ||
           ! -f "${PQC_ACVP_TEST_TARGET:A}" ||
           -L "${PQC_ACVP_TEST_TARGET:A}" ||
           ! -f "$PQC_DIR/production_adapter_loader.py" ||
@@ -199,7 +178,6 @@ if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
     print -u2 "FAIL ACVP_REAL: vector root, pin manifest, replay target or adapter loader missing"
   else
     ACVP_ROOT_ABS="${ACVP_ROOT:A}"
-    ACVP_PIN_MANIFEST_ABS="${ACVP_PIN_MANIFEST:A}"
     ACVP_TARGET="$PQC_ACVP_TEST_TARGET"
     ACVP_PLUGIN="$PQC_DIR/production_adapter_loader.py"
     ACVP_REPLAY_COPY="$OUT_DIR/test_pqc_acvp_replay.py"

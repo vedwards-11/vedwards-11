@@ -25,11 +25,11 @@ dry-run success, not deployment completion.
 
 The finalizer retains and runs a copy of the ACVP replay harness alongside its
 copied adapter plugin and pin manifest. OSCAL, ACVP, and CloudTrail snapshot
-sources must be regular non-symlink files as checked by the runner, although
-the ACVP pin manifest path is resolved before that check and may be configured
-through a symlink. A failed copy is recorded against its gate, removal of any
-partial destination is attempted, and independent evidence gates continue to
-run.
+sources must be regular non-symlink files, including the ACVP pin manifest.
+The snapshot copy opens each source without following a final-component symlink
+and creates each destination exclusively; parent directory symlinks are not
+prohibited. A failed copy is recorded against its gate, removal of any partial
+destination is attempted, and independent evidence gates continue to run.
 
 The parent `mcp-siem-bundle/.venv` must also have the pinned `rfc8785`
 dependency for the existing MCP regression tests. No dependencies are

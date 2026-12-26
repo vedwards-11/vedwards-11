@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +20,7 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.work = Path(self.temp.name)
+        self.work = Path(self.temp.name).resolve()
         self.bin = self.work / "bin"
         self.bin.mkdir()
         self.output = self.work / "evidence"
@@ -45,24 +47,15 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
             "    raise SystemExit(0)\n"
             "if args and args[0].endswith('audit_pqc_cloudtrail.py'):\n"
             "    raise SystemExit(0)\n"
+            "if args and args[0].endswith('snapshot_pqc_file.py'):\n"
+            "    failures = os.environ.get('PQC_TEST_FAIL_SNAPSHOTS', '').split(',')\n"
+            "    if pathlib.Path(args[2]).name in failures:\n"
+            "        print('snapshot copy failed; partial destination removed')\n"
+            "        raise SystemExit(1)\n"
             f"os.execv({os.sys.executable!r}, [{os.sys.executable!r}, *args])\n",
             encoding="utf-8",
         )
         python.chmod(0o700)
-
-        cp = self.bin / "cp"
-        cp.write_text(
-            "#!/bin/sh\n"
-            "dest=\n"
-            "for arg do dest=$arg; done\n"
-            "/bin/cp \"$@\" || exit $?\n"
-            "case \",${PQC_TEST_FAIL_CP_DESTINATIONS:-},\" in\n"
-            "  *\",${dest##*/},\"*) exit 23 ;;\n"
-            "esac\n"
-            "exit 0\n",
-            encoding="utf-8",
-        )
-        cp.chmod(0o700)
 
         for name in ("cyclonedx", "oscal-cli"):
             cli = self.bin / name
@@ -90,7 +83,7 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
         self.pin_manifest = self.work / "pins.json"
         self.pin_manifest.write_text(json.dumps({"files": files}), encoding="utf-8")
 
-    def _run(self, fail_cp=()):
+    def _run(self, fail_snapshots=()):
         env = os.environ.copy()
         env.update({
             "PATH": f"{self.bin}:{env['PATH']}",
@@ -109,7 +102,7 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
             "DRY_RUN": "1",
             "PQC_ARCHIVE": "0",
             "RUN_LIVE_TLS": "0",
-            "PQC_TEST_FAIL_CP_DESTINATIONS": ",".join(fail_cp),
+            "PQC_TEST_FAIL_SNAPSHOTS": ",".join(fail_snapshots),
         })
         return subprocess.run(
             ["zsh", str(RUNNER)],
@@ -174,6 +167,20 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
         self.assertIn("acvp_input_pin_manifest.json", names)
         self.assertIn("cloudtrail_input.json", names)
         self.assertIn("pqc_finalization_status.json", names)
+
+    def test_replay_with_symlinked_temporary_root(self):
+        actual = self.work / "actual"
+        actual.mkdir()
+        link = self.work / "linked"
+        link.symlink_to(actual, target_is_directory=True)
+        nested = type(self)("test_replay_executes_retained_harness_and_manifests_it")
+        temp = SimpleNamespace(name=str(link), cleanup=lambda: None)
+        try:
+            with patch.object(tempfile, "TemporaryDirectory", return_value=temp):
+                nested.setUp()
+            nested.test_replay_executes_retained_harness_and_manifests_it()
+        finally:
+            nested.doCleanups()
 
     def test_adapter_and_harness_copy_failures_are_individually_recorded(self):
         for destination, label in (
