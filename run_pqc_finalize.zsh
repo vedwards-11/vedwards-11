@@ -118,7 +118,7 @@ else
   not_run "CBOM_SCHEMA" "check-jsonschema fallback is disabled; install the official CycloneDX CLI"
 fi
 
-run_step "CBOM_TESTS" "cbom_tests.log" "$PYTHON" -m unittest discover \
+run_step "CBOM_TESTS" "cbom_tests.log" env PQC_FINALIZER_TEST_PHASE=1 "$PYTHON" -m unittest discover \
   -s "$COMPLIANCE" -p 'test_*.py' -v
 
 run_step "MCP_TESTS" "mcp_tests.log" "$PYTHON" -m unittest discover \

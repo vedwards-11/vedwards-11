@@ -28,11 +28,18 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
         python = self.bin / "python"
         python.write_text(
             "#!/usr/bin/env python3\n"
-            "import os, pathlib, sys\n"
+            "import json, os, pathlib, sys\n"
             "args = sys.argv[1:]\n"
             "if args == ['-c', 'import pytest']:\n"
             "    raise SystemExit(0)\n"
             "if '-m' in args and args[args.index('-m') + 1] == 'unittest':\n"
+            "    output = pathlib.Path(os.environ['PQC_OUT_DIR'])\n"
+            "    source = args[args.index('-s') + 1]\n"
+            "    with (output / 'unittest_invocations.jsonl').open('a') as stream:\n"
+            "        stream.write(json.dumps({\n"
+            "            'source': pathlib.Path(source).name,\n"
+            "            'phase': os.environ.get('PQC_FINALIZER_TEST_PHASE'),\n"
+            "        }) + '\\n')\n"
             "    raise SystemExit(0)\n"
             "if '-m' in args and args[args.index('-m') + 1] == 'pytest':\n"
             "    if '--junitxml=' in ' '.join(args):\n"
@@ -104,6 +111,7 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
             "RUN_LIVE_TLS": "0",
             "PQC_TEST_FAIL_SNAPSHOTS": ",".join(fail_snapshots),
         })
+        env.pop("PQC_FINALIZER_TEST_PHASE", None)
         return subprocess.run(
             ["zsh", str(RUNNER)],
             cwd=ROOT,
@@ -119,6 +127,22 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
     def _manifest_names(self):
         manifest = self.output / "pqc_verification_suite.sha256"
         return {line.split("  ", 1)[1] for line in manifest.read_text().splitlines()}
+
+    def test_runner_test_phase_marker_is_scoped_to_cbom_unittest_discovery(self):
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        invocations = [
+            json.loads(line)
+            for line in (self.output / "unittest_invocations.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual(
+            invocations,
+            [
+                {"source": "compliance", "phase": "1"},
+                {"source": "mcp-siem-bundle", "phase": None},
+            ],
+        )
 
     def test_failed_snapshots_are_recorded_and_partial_files_excluded(self):
         result = self._run((

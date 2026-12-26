@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,11 +104,50 @@ def _write_corpus(root: Path, manifest_path: Path) -> None:
     manifest_path.write_text(json.dumps({"files": files}, indent=2) + "\n", encoding="utf-8")
 
 
+def _write_python_wrapper(path: Path, executable: str) -> None:
+    path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['-m', 'unittest']:\n"
+        "    print('Skipped unrelated unittest discovery for scoped integration')\n"
+        "    raise SystemExit(0)\n"
+        f"os.execv({executable!r}, [{executable!r}, *args])\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o700)
+
+
+class TestPythonWrapper(unittest.TestCase):
+    def test_interpreter_path_with_spaces(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            executable = root / "python with spaces"
+            executable.symlink_to(sys.executable)
+            wrapper = root / "wrapper"
+            _write_python_wrapper(wrapper, str(executable))
+            result = subprocess.run(
+                [str(wrapper), "-c", "print('forwarded')"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(result.stdout.strip(), "forwarded")
+
+
 @unittest.skipUnless(shutil.which("zsh"), "zsh is required to exercise the finalizer")
 @unittest.skipUnless(PYTEST_AVAILABLE, "pytest is required for the real replay integration")
 class TestRealPytestFinalizerIntegration(unittest.TestCase):
+    def test_recursion_guard_is_independent_of_output_override(self):
+        test = self.test_runner_replays_all_synthetic_pinned_families_with_real_pytest
+        with patch.dict(os.environ, {"PQC_FINALIZER_TEST_PHASE": "1"}, clear=True):
+            with self.assertRaises(unittest.SkipTest):
+                test()
+        with patch.dict(os.environ, {"PQC_OUT_DIR": "/tmp/unrelated"}, clear=True):
+            with patch.object(tempfile, "TemporaryDirectory", side_effect=RuntimeError("continue")):
+                with self.assertRaisesRegex(RuntimeError, "continue"):
+                    test()
+
     def test_runner_replays_all_synthetic_pinned_families_with_real_pytest(self):
-        if os.environ.get("PQC_OUT_DIR"):
+        if os.environ.get("PQC_FINALIZER_TEST_PHASE") == "1":
             self.skipTest("finalizer unit-test phase must not launch another finalizer")
 
         with tempfile.TemporaryDirectory(prefix="pqc-finalizer-integration-") as temp:
@@ -140,17 +180,7 @@ class TestRealPytestFinalizerIntegration(unittest.TestCase):
             # Keep the ACVP pytest invocation real, while avoiding unrelated unit
             # suite discovery (which includes runner tests and is outside this scope).
             python = work / "python"
-            python.write_text(
-                f"#!{sys.executable}\n"
-                "import os, sys\n"
-                "args = sys.argv[1:]\n"
-                "if args[:2] == ['-m', 'unittest']:\n"
-                "    print('Skipped unrelated unittest discovery for scoped integration')\n"
-                "    raise SystemExit(0)\n"
-                f"os.execv({sys.executable!r}, [{sys.executable!r}, *args])\n",
-                encoding="utf-8",
-            )
-            python.chmod(0o700)
+            _write_python_wrapper(python, sys.executable)
 
             cloudtrail = work / "cloudtrail.json"
             cloudtrail.write_text(json.dumps({"Records": [{
