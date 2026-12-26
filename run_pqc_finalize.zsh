@@ -101,18 +101,8 @@ run_step "CBOM_POLICY" "cbom_gate.log" "$PYTHON" "${cbom_args[@]}"
 if command -v cyclonedx >/dev/null 2>&1; then
   run_step "CBOM_SCHEMA" "cbom_schema_validation.log" cyclonedx validate \
     --input-file "$CBOM_SOURCE" --input-format json --input-version v1_6 --fail-on-errors
-elif command -v check-jsonschema >/dev/null 2>&1 &&
-     [[ -n "${PQC_CYCLONEDX_SCHEMA:-}" ]]; then
-  if [[ -f "$PQC_CYCLONEDX_SCHEMA" && ! -L "$PQC_CYCLONEDX_SCHEMA" ]]; then
-    cp "$PQC_CYCLONEDX_SCHEMA" "$OUT_DIR/cyclonedx-bom-1.6.schema.json"
-    run_step "CBOM_SCHEMA" "cbom_schema_validation.log" check-jsonschema \
-      --schemafile "$OUT_DIR/cyclonedx-bom-1.6.schema.json" "$CBOM_SOURCE"
-  else
-    mark "CBOM_SCHEMA" "FAIL" "PQC_CYCLONEDX_SCHEMA must be a regular non-symlink file"
-    print -u2 "FAIL CBOM_SCHEMA: schema file is missing, non-regular or a symlink"
-  fi
 else
-  not_run "CBOM_SCHEMA" "install cyclonedx CLI or set PQC_CYCLONEDX_SCHEMA for check-jsonschema"
+  not_run "CBOM_SCHEMA" "check-jsonschema fallback is disabled; install the official CycloneDX CLI"
 fi
 
 run_step "CBOM_TESTS" "cbom_tests.log" "$PYTHON" -m unittest discover \
@@ -131,8 +121,7 @@ else
 fi
 
 if command -v oscal-cli >/dev/null 2>&1; then
-  run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli \
-    component-definition validate "$OSCAL_SNAPSHOT"
+  run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli validate "$OSCAL_SNAPSHOT"
 else
   not_run "OSCAL_SCHEMA" "oscal-cli is unavailable; JSON parsing is not OSCAL schema validation"
   run_step "OSCAL_JSON_SYNTAX" "oscal_json_syntax.log" \
@@ -169,12 +158,13 @@ if [[ -n "${PQC_ACVP_TEST_TARGET:-}" ]]; then
     if [[ -n "${ACVP_SOURCE_COMMIT:-}" ]]; then
       print -r -- "$ACVP_SOURCE_COMMIT" > "$OUT_DIR/acvp_source_commit.txt"
     fi
-    if (cd "${ACVP_TARGET:h}" &&
-        PYTHONPATH="${PQC_DIR}${PYTHONPATH:+:$PYTHONPATH}" \
-          ACVP_ROOT="$ACVP_ROOT_ABS" ACVP_PIN_MANIFEST="$ACVP_PIN_MANIFEST_ABS" \
+    if (cd "$OUT_DIR" &&
+        PYTHONPATH="$OUT_DIR:${PQC_DIR}${PYTHONPATH:+:$PYTHONPATH}" \
+          PYTHONDONTWRITEBYTECODE=1 \
+          ACVP_ROOT="$ACVP_ROOT_ABS" ACVP_PIN_MANIFEST="$OUT_DIR/acvp_input_pin_manifest.json" \
           ACVP_PIN_REPORT="$OUT_DIR/acvp_vector_digests.json" \
           ACVP_ADAPTER_REPORT="$OUT_DIR/acvp_adapter_report.json" \
-          "$PYTHON" -m pytest -v -p production_adapter_loader \
+          "$PYTHON" -m pytest -v -p no:cacheprovider -p acvp_adapter_plugin \
           --junitxml="$OUT_DIR/junit-acvp.xml" \
           "$ACVP_TARGET") >"$OUT_DIR/acvp_tests.log" 2>&1; then
       if "$PYTHON" "$COMPLIANCE/validate_acvp_evidence.py" \

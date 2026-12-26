@@ -31,25 +31,18 @@ installed or upgraded automatically by the finalizer.
 
 Tool installation is only a prerequisite; it does not produce evidence or
 clear a gate. The commands below assume the repository root is
-`~/vedwards-11-pr4`, Homebrew `openssl@3` is installed, and the reported OSCAL
-CLI and `check-jsonschema` are on `PATH`. They never enable S3 archival.
+`~/vedwards-11-pr4`, Homebrew `openssl@3` is installed, and the official
+CycloneDX and OSCAL CLIs are on `PATH`. They never enable S3 archival.
 
-### Prepare schema and ACVP inputs
+### Prepare candidate ACVP inputs
 
 ```zsh
 cd ~/vedwards-11-pr4
 set -euo pipefail
 export PATH="$HOME/.oscal-cli/bin:$PATH"
 
-SCHEMA_DIR="$PWD/artifacts/schema-input-$(date -u +%Y%m%dT%H%M%SZ)"
 ACVP_INPUT_DIR="$PWD/artifacts/acvp-input-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$SCHEMA_DIR" "$ACVP_INPUT_DIR"
-curl --fail --location \
-  https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json \
-  -o "$SCHEMA_DIR/bom-1.6.schema.json"
-shasum -a 256 "$SCHEMA_DIR/bom-1.6.schema.json" \
-  > "$ACVP_INPUT_DIR/cyclonedx-schema.sha256"
-export PQC_CYCLONEDX_SCHEMA="$SCHEMA_DIR/bom-1.6.schema.json"
+mkdir -p "$ACVP_INPUT_DIR"
 
 if [[ ! -d acvp_vectors/.git ]]; then
   git clone --depth 1 --filter=blob:none --sparse \
@@ -92,6 +85,16 @@ print(f"Pinned {len(files)} ACVP input files")
 PY
 git -C acvp_vectors rev-parse HEAD > "$ACVP_INPUT_DIR/acvp-source-commit.txt"
 ```
+
+The clone and sparse-checkout above are only candidate vector acquisition, not
+an approved corpus. The current default branch may contain external ML-DSA
+signature or verification groups that the replay harness deliberately rejects;
+the gate will fail if those unsupported groups are present. Do not filter or
+skip such cases. An operator must obtain and document organization- or
+provenance-approved compatible corpus material before setting `ACVP_ROOT`,
+and verify the exact commit and pin manifest. No compatible approved corpus is
+identified by this repository, and this recipe does not guarantee that
+`ACVP_REAL` can pass.
 
 The generated hashes detect later changes but do not independently authenticate
 the upstream vectors. Verify the repository, exact commit and hashes against
@@ -176,9 +179,9 @@ a separate API smoke/interoperability check, but it does not satisfy this
 ACVP replay gate.
 
 The runner invokes OSCAL validation as
-`oscal-cli component-definition validate <snapshot-file>`. Ensure the installed
-CLI is on `PATH`; an executable that only prints its general usage is a failed
-validation, not a PASS.
+`oscal-cli validate <snapshot-file>`. Ensure the installed CLI is on `PATH`;
+the gate relies on its exit status, so verify the log if the executable is
+unfamiliar or prints usage rather than validating.
 
 ### CloudTrail source must include the right event category
 
@@ -207,9 +210,9 @@ shasum -a 256 "$RUN_DIR/pqc_verification_suite.sha256"
 Proceed only if the status JSON says `finalizable: true`, production evidence
 is true, every required check is `PASS`, and the input provenance has been
 reviewed. A new successful schema check or TLS probe does not make the
-design-only CBOM production evidence. The finalizer also snapshots the schema
-used by `check-jsonschema`, the CloudTrail export, and the ACVP pin manifest
-into the run bundle so their exact bytes are hashed.
+design-only CBOM production evidence. The finalizer snapshots the CloudTrail
+export and ACVP pin manifest into the run bundle so their exact bytes are
+hashed. It does not retain the CycloneDX CLI's schema.
 
 ## Gates and their evidentiary limits
 
@@ -224,10 +227,11 @@ into the run bundle so their exact bytes are hashed.
   rewrites the CBOM references to those copied bytes, and includes all copies
   and the source-CBOM digest in the final manifest.
 * **CBOM_SCHEMA:** `cyclonedx validate` checks the complete CycloneDX JSON
-  schema when that CLI is installed. Alternatively, install `check-jsonschema`
-  and set `PQC_CYCLONEDX_SCHEMA` to a locally retained CycloneDX 1.6 schema.
-  The runner snapshots that schema and validates the generated CBOM. The local
-  policy gate is not a replacement for schema validation.
+  schema when the official CLI is installed. The repository does not provide
+  a trusted, pinned, self-contained fallback and the `check-jsonschema`/
+  `PQC_CYCLONEDX_SCHEMA` fallback is disabled. If the official CLI is absent,
+  this gate is `NOT_RUN`, not a pass. The local policy gate is not a replacement
+  for schema validation.
 * **CBOM_TESTS / MCP_TESTS / PQC_FIXTURE_TESTS:** local regression and synthetic
   fixtures; these do not test deployed cryptography.
 * **ACVP_REAL:** set `PQC_ACVP_TEST_TARGET`, `ACVP_ROOT` and
@@ -240,7 +244,7 @@ into the run bundle so their exact bytes are hashed.
   not automatically validate your application binding, binary, configuration,
   or deployment.
 * **OSCAL_SCHEMA:** requires
-  `oscal-cli component-definition validate <file>` to succeed. JSON syntax
+  `oscal-cli validate <file>` to succeed. JSON syntax
   alone is not OSCAL schema validation. Control mappings remain proposals until
   checked against the selected catalog and implementation evidence is assessed.
 * **TLS_LIVE:** only attempted when `RUN_LIVE_TLS=1`. The probe requires OpenSSL
