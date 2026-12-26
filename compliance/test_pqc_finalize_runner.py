@@ -66,7 +66,13 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
 
         for name in ("cyclonedx", "oscal-cli"):
             cli = self.bin / name
-            cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            script = "#!/bin/sh\nexit 0\n"
+            if name == "oscal-cli":
+                script = (
+                    '#!/bin/sh\nprintf "%s\\n" "$@" > "$PQC_OUT_DIR/oscal_args.txt"\n'
+                    'test "$1" = component-definition && test "$2" = validate\n'
+                )
+            cli.write_text(script, encoding="utf-8")
             cli.chmod(0o700)
 
         self.cloudtrail = self.work / "cloudtrail.json"
@@ -142,6 +148,15 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
                 {"source": "compliance", "phase": "1"},
                 {"source": "mcp-siem-bundle", "phase": None},
             ],
+        )
+
+    def test_oscal_validation_uses_component_definition_command(self):
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            (self.output / "oscal_args.txt").read_text().splitlines(),
+            ["component-definition", "validate",
+             str(self.output / "pqc_testing_oscal_component.json")],
         )
 
     def test_failed_snapshots_are_recorded_and_partial_files_excluded(self):
