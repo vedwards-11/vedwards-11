@@ -385,6 +385,42 @@ def replay_ml_dsa_keygen(adapter: PQCAdapter) -> list[EvidenceRecord]:
     return records
 
 
+
+_HASHML_DSA_OIDS: dict[str, tuple[str, bytes, int | None]] = {
+    "SHA2-224": ("sha224", bytes.fromhex("0609608648016503040204"), None),
+    "SHA2-256": ("sha256", bytes.fromhex("0609608648016503040201"), None),
+    "SHA2-384": ("sha384", bytes.fromhex("0609608648016503040202"), None),
+    "SHA2-512": ("sha512", bytes.fromhex("0609608648016503040203"), None),
+    "SHA2-512/224": ("sha512_224", bytes.fromhex("0609608648016503040205"), None),
+    "SHA2-512/256": ("sha512_256", bytes.fromhex("0609608648016503040206"), None),
+    "SHA3-224": ("sha3_224", bytes.fromhex("0609608648016503040207"), None),
+    "SHA3-256": ("sha3_256", bytes.fromhex("0609608648016503040208"), None),
+    "SHA3-384": ("sha3_384", bytes.fromhex("0609608648016503040209"), None),
+    "SHA3-512": ("sha3_512", bytes.fromhex("060960864801650304020a"), None),
+    "SHAKE-128": ("shake_128", bytes.fromhex("060960864801650304020b"), 32),
+    "SHAKE-256": ("shake_256", bytes.fromhex("060960864801650304020c"), 64),
+}
+
+
+def _external_ml_dsa_message(group: dict[str, Any], test: dict[str, Any]) -> bytes:
+    ctx = bytes.fromhex(test.get("context", "")) if test.get("context") else b""
+    if len(ctx) > 255:
+        raise ValueError("ML-DSA context exceeds 255 bytes")
+    msg = bytes.fromhex(test["message"])
+    pre_hash = group.get("preHash")
+    if pre_hash == "pure":
+        return b"\x00" + bytes([len(ctx)]) + ctx + msg
+    if pre_hash == "preHash":
+        alg_name = test.get("hashAlg") or group.get("hashAlg")
+        if alg_name not in _HASHML_DSA_OIDS:
+            raise ValueError(f"Unsupported HashML-DSA hashAlg: {alg_name}")
+        py_name, oid_der, xof_len = _HASHML_DSA_OIDS[alg_name]
+        h = hashlib.new(py_name, msg)
+        digest = h.digest(xof_len) if xof_len is not None else h.digest()
+        return b"\x01" + bytes([len(ctx)]) + ctx + oid_der + digest
+    raise ValueError(f"Unsupported external preHash mode: {pre_hash}")
+
+
 def replay_ml_dsa_siggen(adapter: PQCAdapter) -> list[EvidenceRecord]:
     prompt, expected, _ = load_acvp_pair("ML-DSA-sigGen-FIPS204")
     exp_index = index_expected(expected)
@@ -402,11 +438,12 @@ def replay_ml_dsa_siggen(adapter: PQCAdapter) -> list[EvidenceRecord]:
                 records.append(record_failure("ML-DSA-sigGen", tg_id, test["tcId"],
                                               ["deterministic"], "Missing boolean deterministic flag"))
             continue
-        if group.get("signatureInterface") != "internal":
+        sig_iface = group.get("signatureInterface")
+        if sig_iface not in ("internal", "external"):
             for test in _test_nodes(group):
                 records.append(record_failure("ML-DSA-sigGen", tg_id, test["tcId"],
                                               ["signatureInterface"],
-                                              "Unsupported external signature interface"))
+                                              f"Unsupported signature interface: {sig_iface}"))
             continue
         for test in _test_nodes(group):
             tc_id = test["tcId"]
@@ -423,7 +460,7 @@ def replay_ml_dsa_siggen(adapter: PQCAdapter) -> list[EvidenceRecord]:
                 else:
                     raise ValueError("Missing randomness for non-deterministic signature test")
                 sig = adapter.ml_dsa_sign_internal(param_set, bytes.fromhex(test["sk"]),
-                                                   bytes.fromhex(test["message"]), rnd, deterministic)
+                                                   (_external_ml_dsa_message(group, test) if sig_iface == "external" else (bytes.fromhex(test["mu"]) if group.get("externalMu") else bytes.fromhex(test["message"]))), rnd, deterministic, **({"external_mu": True} if group.get("externalMu") else {}))
                 if not compare_hex(sig, exp["signature"]):
                     mismatched.append("signature")
             except Exception as exc:
@@ -445,11 +482,12 @@ def replay_ml_dsa_sigver(adapter: PQCAdapter) -> list[EvidenceRecord]:
     for group in prompt["testGroups"]:
         tg_id = group["tgId"]
         param_set = group["parameterSet"]
-        if group.get("signatureInterface") != "internal":
+        sig_iface = group.get("signatureInterface")
+        if sig_iface not in ("internal", "external"):
             for test in _test_nodes(group):
                 records.append(record_failure("ML-DSA-sigVer", tg_id, test["tcId"],
                                               ["signatureInterface"],
-                                              "Unsupported external signature interface"))
+                                              f"Unsupported signature interface: {sig_iface}"))
             continue
         for test in _test_nodes(group):
             tc_id = test["tcId"]
@@ -458,8 +496,8 @@ def replay_ml_dsa_sigver(adapter: PQCAdapter) -> list[EvidenceRecord]:
             detail = ""
             try:
                 ok = adapter.ml_dsa_verify_internal(param_set, bytes.fromhex(test["pk"]),
-                                                    bytes.fromhex(test["message"]),
-                                                    bytes.fromhex(test["signature"]))
+                                                    (_external_ml_dsa_message(group, test) if sig_iface == "external" else (bytes.fromhex(test["mu"]) if group.get("externalMu") else bytes.fromhex(test["message"]))),
+                                                    bytes.fromhex(test["signature"]), **({"external_mu": True} if group.get("externalMu") else {}))
                 if not isinstance(ok, bool) or ok is not _expected_boolean(exp):
                     mismatched.append("testPassed")
             except Exception as exc:

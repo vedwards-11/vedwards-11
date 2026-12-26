@@ -39,8 +39,16 @@
                 "control-id": "sc-13",
                 "description": "Proposed evidence gate: pinned NIST ACVP prompt/expectedResults JSON replay covering FIPS 203 ML-KEM and FIPS 204 ML-DSA must execute in the production adapter with zero mismatches and zero unsupported cases.",
                 "props": [
-                  {"name": "artifact", "value": "test_pqc_acvp_replay.py"},
-                  {"name": "gate", "value": "FAIL on mismatch, unsupported case, duplicate case, missing corpus or pin drift"}
+                  {
+                    "name": "artifact",
+                    "value": "test_pqc_acvp_replay.py",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  },
+                  {
+                    "name": "gate",
+                    "value": "FAIL on mismatch, unsupported case, duplicate case, missing corpus or pin drift",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  }
                 ]
               },
               {
@@ -48,8 +56,16 @@
                 "control-id": "sc-8",
                 "description": "Proposed evidence gate: OpenSSL 3.5+ default and forced X25519MLKEM768 TLS 1.3 probes must verify the deployed endpoint certificate and negotiate the requested hybrid group.",
                 "props": [
-                  {"name": "artifact", "value": "probe_pqc_tls_govcloud.zsh"},
-                  {"name": "gate", "value": "FAIL on handshake failure, certificate verification failure or absent forced-group negotiation"}
+                  {
+                    "name": "artifact",
+                    "value": "probe_pqc_tls_govcloud.zsh",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  },
+                  {
+                    "name": "gate",
+                    "value": "FAIL on handshake failure, certificate verification failure or absent forced-group negotiation",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  }
                 ]
               },
               {
@@ -57,8 +73,16 @@
                 "control-id": "sc-12",
                 "description": "Proposed evidence gate: production-key encap/decap round trips and encapsulationKeyCheck/decapsulationKeyCheck cases must reject malformed keys and distinguish expanded dk from seed d||z representations.",
                 "props": [
-                  {"name": "artifact", "value": "test_pqc_acvp_replay.py"},
-                  {"name": "gate", "value": "FAIL on accepted malformed key or mismatched key representation"}
+                  {
+                    "name": "artifact",
+                    "value": "test_pqc_acvp_replay.py",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  },
+                  {
+                    "name": "gate",
+                    "value": "FAIL on accepted malformed key or mismatched key representation",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  }
                 ]
               },
               {
@@ -66,9 +90,21 @@
                 "control-id": "sa-11",
                 "description": "Proposed evidence gate only: pinned negative/adversarial cryptography vectors, deserialization fuzzing and timing regression tests must pass. This package does not currently supply those corpora or dudect evidence.",
                 "props": [
-                  {"name": "artifact", "value": "external-pinned-adversarial-suite"},
-                  {"name": "gate", "value": "EVIDENCE REQUIRED"},
-                  {"name": "implementation-status", "value": "not-supplied"}
+                  {
+                    "name": "artifact",
+                    "value": "external-pinned-adversarial-suite",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  },
+                  {
+                    "name": "gate",
+                    "value": "EVIDENCE REQUIRED",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  },
+                  {
+                    "name": "implementation-status",
+                    "value": "not-supplied",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  }
                 ]
               },
               {
@@ -76,9 +112,21 @@
                 "control-id": "cm-8",
                 "description": "Proposed evidence gate: approved CycloneDX CBOM inventory must include cryptographic algorithms, parameter sets, library versions, certificate chains and confidentiality lifespan, with CI rejection of unapproved drift.",
                 "props": [
-                  {"name": "artifact", "value": "external-cbom-and-ci-policy"},
-                  {"name": "gate", "value": "EVIDENCE REQUIRED"},
-                  {"name": "implementation-status", "value": "not-supplied"}
+                  {
+                    "name": "artifact",
+                    "value": "external-cbom-and-ci-policy",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  },
+                  {
+                    "name": "gate",
+                    "value": "EVIDENCE REQUIRED",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  },
+                  {
+                    "name": "implementation-status",
+                    "value": "not-supplied",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  }
                 ]
               },
               {
@@ -86,8 +134,16 @@
                 "control-id": "ca-8",
                 "description": "Proposed evidence gate: scheduled forced-group and malformed-ciphertext staging probes must fail closed. CloudTrail absence or missing key-exchange telemetry is not PQC evidence.",
                 "props": [
-                  {"name": "artifact", "value": "probe_pqc_tls_govcloud.zsh"},
-                  {"name": "gate", "value": "FAIL on downgrade, missing telemetry coverage or malformed-ciphertext failure"}
+                  {
+                    "name": "artifact",
+                    "value": "probe_pqc_tls_govcloud.zsh",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  },
+                  {
+                    "name": "gate",
+                    "value": "FAIL on downgrade, missing telemetry coverage or malformed-ciphertext failure",
+                    "ns": "https://github.com/vedwards-11/vedwards-11/ns/pqc"
+                  }
                 ]
               }
             ]
