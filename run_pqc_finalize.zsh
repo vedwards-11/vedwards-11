@@ -87,7 +87,9 @@ CBOM_INPUT="${PQC_CBOM_PATH:-$COMPLIANCE/pqc_cbom_v1.json}"
 OSCAL_SOURCE="$PQC_DIR/pqc_testing_oscal_component.json"
 OSCAL_SNAPSHOT="$OUT_DIR/pqc_testing_oscal_component.json"
 [[ -f "$CBOM_INPUT" ]] || {
-  print -u2 "ERROR: CBOM not found: $CBOM_INPUT"
+  print -r -- "ERROR: CBOM not found: $CBOM_INPUT" > "$OUT_DIR/cbom_snapshot.log"
+  mark "CBOM_SNAPSHOT" "FAIL" "CBOM input not found; see cbom_snapshot.log"
+  print -u2 -r -- "ERROR: CBOM not found: $CBOM_INPUT"
   exit 1
 }
 run_step "CBOM_SNAPSHOT" "cbom_snapshot.log" "$PYTHON" \

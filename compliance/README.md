@@ -23,6 +23,11 @@ schema validation NOT_RUN unless their real inputs and tools are supplied.
 It may still finish locally with `finalizable: false`; that is an honest
 dry-run success, not deployment completion.
 
+If the CBOM input is missing, the runner exits 1 and records the failure in
+`pqc_gate_status.tsv` and `cbom_snapshot.log`. An interrupted startup may still
+leave an incomplete directory without a finalization status; retain any terminal
+output and exit code to diagnose it.
+
 The finalizer retains and runs a copy of the ACVP replay harness alongside its
 copied adapter plugin and pin manifest. OSCAL, ACVP, and CloudTrail snapshot
 sources must be regular non-symlink files, including the ACVP pin manifest.

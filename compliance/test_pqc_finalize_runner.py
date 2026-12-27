@@ -96,14 +96,14 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
         self.pin_manifest = self.work / "pins.json"
         self.pin_manifest.write_text(json.dumps({"files": files}), encoding="utf-8")
 
-    def _run(self, fail_snapshots=()):
+    def _run(self, fail_snapshots=(), cbom_path=None):
         env = os.environ.copy()
         env.update({
             "PATH": f"{self.bin}:{env['PATH']}",
             "PQC_PYTHON": str(self.bin / "python"),
             "PQC_OUT_DIR": str(self.output),
             "PQC_RUN_ID": "runner-test",
-            "PQC_CBOM_PATH": str(ROOT / "compliance/pqc_cbom_v1.json"),
+            "PQC_CBOM_PATH": str(cbom_path or ROOT / "compliance/pqc_cbom_v1.json"),
             "PQC_EVIDENCE_ROOT": str(ROOT),
             "PQC_ACVP_TEST_TARGET": str(REPLAY_HARNESS),
             "PQC_PRODUCTION_ADAPTER_MODULE": "test_adapter",
@@ -133,6 +133,19 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
     def _manifest_names(self):
         manifest = self.output / "pqc_verification_suite.sha256"
         return {line.split("  ", 1)[1] for line in manifest.read_text().splitlines()}
+
+    def test_missing_cbom_records_startup_failure(self):
+        missing = self.work / "missing-cbom.json"
+        result = self._run(cbom_path=missing)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"ERROR: CBOM not found: {missing}", result.stderr)
+        self.assertEqual(
+            (self.output / "pqc_gate_status.tsv").read_text(),
+            "CBOM_SNAPSHOT\tFAIL\tCBOM input not found; see cbom_snapshot.log\n",
+        )
+        self.assertIn(str(missing), (self.output / "cbom_snapshot.log").read_text())
+        self.assertFalse((self.output / "pqc_finalization_status.json").exists())
 
     def test_runner_test_phase_marker_is_scoped_to_cbom_unittest_discovery(self):
         result = self._run()
