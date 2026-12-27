@@ -35,6 +35,11 @@ The parent `mcp-siem-bundle/.venv` must also have the pinned `rfc8785`
 dependency for the existing MCP regression tests. No dependencies are
 installed or upgraded automatically by the finalizer.
 
+For test discovery, run `PQC_ARCHIVE=0 python3 -m pytest --collect-only -q`
+from the repository root. The pytest configuration excludes archived run
+directories from automatic discovery; an explicitly named replay harness can
+still be collected. The real ACVP replay requires the production inputs below.
+
 ## macOS operator sequence for real evidence
 
 Tool installation is only a prerequisite; it does not produce evidence or
