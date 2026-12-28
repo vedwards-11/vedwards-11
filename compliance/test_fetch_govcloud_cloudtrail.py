@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -54,7 +55,70 @@ class GovCloudFetchTests(unittest.TestCase):
                        datetime(2026, 12, 29, tzinfo=timezone.utc))
         self.assertFalse(result["passed"])
         self.assertEqual(result["classical_key_exchange_count"], 1)
-        self.assertTrue((self.output / "source-000000.json.gz").is_file())
+        source = self.output / "source-000000.json.gz"
+        self.assertTrue(source.is_file())
+        manifest = json.loads((self.output / "sources.json").read_text())
+        self.assertEqual(manifest["sources"], [{
+            "key": "one.json.gz", "file": source.name,
+            "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        }])
+        self.assertFalse((self.output / ".cloudtrail_s3_raw.json.tmp").exists())
+
+    def test_manifest_failure_does_not_create_export(self):
+        original_write_text = Path.write_text
+
+        def fail_manifest(path, *args, **kwargs):
+            if path.name == "sources.json":
+                original_write_text(path, "{", encoding="utf-8")
+                raise OSError("manifest write failed")
+            return original_write_text(path, *args, **kwargs)
+
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(Path, "write_text", fail_manifest):
+                with self.assertRaisesRegex(OSError, "manifest write failed"):
+                    fetch.main()
+        self.assertFalse((self.output / "cloudtrail_s3_raw.json").exists())
+
+    def test_publication_is_atomic_and_follows_manifest(self):
+        original_replace = Path.replace
+
+        def check_publication(path, target):
+            self.assertTrue((self.output / "sources.json").is_file())
+            self.assertEqual(json.loads(path.read_text())["Records"], self.records)
+            self.assertFalse(target.exists())
+            return original_replace(path, target)
+
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(Path, "replace", autospec=True, side_effect=check_publication) as replace:
+                fetch.main()
+                replace.assert_called_once()
+        self.assertTrue((self.output / "cloudtrail_s3_raw.json").is_file())
+
+    def test_partial_export_write_is_cleaned_up(self):
+        original_write_text = Path.write_text
+
+        def fail_export(path, *args, **kwargs):
+            if path.name == ".cloudtrail_s3_raw.json.tmp":
+                original_write_text(path, "{", encoding="utf-8")
+                raise OSError("export write failed")
+            return original_write_text(path, *args, **kwargs)
+
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(Path, "write_text", fail_export):
+                with self.assertRaisesRegex(OSError, "export write failed"):
+                    fetch.main()
+        self.assertTrue((self.output / "sources.json").is_file())
+        self.assertFalse((self.output / "cloudtrail_s3_raw.json").exists())
+        self.assertFalse((self.output / ".cloudtrail_s3_raw.json.tmp").exists())
+
+    def test_failed_publication_cleans_temporary_export(self):
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(Path, "replace", side_effect=OSError("publish failed")):
+                with self.assertRaisesRegex(OSError, "publish failed"):
+                    fetch.main()
+        self.assertTrue((self.output / "sources.json").is_file())
+        self.assertFalse((self.output / "cloudtrail_s3_raw.json").exists())
+        self.assertFalse((self.output / ".cloudtrail_s3_raw.json.tmp").exists())
 
     def test_download_error_does_not_create_export(self):
         def fail_download(command, **kwargs):

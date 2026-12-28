@@ -99,14 +99,19 @@ def main():
         records.extend(document["Records"])
         sources.append({"key": key, "file": local.name,
                         "sha256": hashlib.sha256(raw).hexdigest()})
-    (output / "cloudtrail_s3_raw.json").write_text(
-        json.dumps({"Records": records}, indent=2) + "\n", encoding="utf-8")
     (output / "sources.json").write_text(json.dumps({
         "bucket": args.bucket, "bucket_owner": args.bucket_owner,
         "caller_account": args.caller_account, "region": "us-gov-west-1",
         "delivery_start_date": args.start_date.isoformat(),
         "delivery_end_date": args.end_date.isoformat(), "sources": sources,
     }, indent=2) + "\n", encoding="utf-8")
+    temporary_export = output / ".cloudtrail_s3_raw.json.tmp"
+    try:
+        temporary_export.write_text(
+            json.dumps({"Records": records}, indent=2) + "\n", encoding="utf-8")
+        temporary_export.replace(output / "cloudtrail_s3_raw.json")
+    finally:
+        temporary_export.unlink(missing_ok=True)
     print(f"Retrieved {len(keys)} original logs and {len(records)} unfiltered records into {output}")
     print("Delivery dates do not establish event-time coverage or complete trail delivery.")
 
