@@ -32,7 +32,7 @@ const DEFAULT_PROFILES: AwsProfile[] = [
   {
     id: '2', name: 'techsavvy-govcloud', accountId: '575467220777', region: 'us-gov-west-1',
     partition: 'GovCloud', ssoStartUrl: 'https://start.us-gov-west-1.us-gov-home.awsapps.com/directory/d-9867275b80',
-    ssoRegion: '', ssoRoleName: 'AdministratorAccess', status: 'Unverified',
+    ssoRegion: 'us-gov-west-1', ssoRoleName: 'AdministratorAccess', status: 'Unverified',
     notes: 'TechSavvy GovCloud IAM Identity Center (d-9867275b80) - run aws sso login to verify',
   },
 ]
@@ -55,8 +55,13 @@ function loadProfiles(): AwsProfile[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
     if (Array.isArray(saved) && saved.length > 0) {
-      const migrated = saved.map((profile: unknown) =>
-        profile && typeof profile === 'object' && !('ssoRegion' in profile) ? { ...profile, ssoRegion: '' } : profile)
+      const migrated = saved.map((profile: unknown) => {
+        if (!profile || typeof profile !== 'object') return profile
+        const current: Record<string, unknown> = { ssoRegion: '', ...profile }
+        const builtIn = DEFAULT_PROFILES.find((item) =>
+          item.id === current.id && item.accountId === current.accountId && item.ssoStartUrl === current.ssoStartUrl)
+        return current.ssoRegion === '' && builtIn ? { ...current, ssoRegion: builtIn.ssoRegion } : current
+      })
       if (migrated.every(validProfile)) return migrated
     }
   } catch {
