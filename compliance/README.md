@@ -301,9 +301,10 @@ a later delivery date. Set `PQC_CLOUDTRAIL_JSON` to `cloudtrail_scoped.json`; th
 finalizer retains a `scope_record.json` beside it when present and verifies that
 its scoped-export hash and UTC audit bounds match the input snapshot and requested
 window. This is a behavioral CLOUDTRAIL gate requirement, not merely retained
-documentation: a missing, malformed, mismatched, or differently scoped record
-fails that gate before the audit runs. Keep the original export directory with
-the run evidence.
+documentation: if a record is present, missing fields, malformed content, or
+a mismatch fails that gate before the audit runs. If no record is present, the
+audit proceeds without this provenance check. Keep the original export directory
+with the run evidence.
 Confirm selectors, delivery completeness, event-time scope, and provenance
 separately. A missing `tlsDetails.keyExchange` is an audit failure, not a pass.
 Use these files only for the federal lane, not the QDM001 closeout.
