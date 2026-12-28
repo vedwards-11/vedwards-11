@@ -110,6 +110,7 @@ class GovCloudFetchTests(unittest.TestCase):
         self.assertEqual(list(self.output.iterdir()), [])
         self.assertEqual(list(Path(self.temp.name).iterdir()), [self.output])
 
+    @unittest.skipIf(fetch.os.name == "nt", "Windows publication does not use libc")
     def test_unavailable_atomic_rename_does_not_publish(self):
         with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
             with patch.object(fetch.sys, "platform", "linux"), \
