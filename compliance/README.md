@@ -281,10 +281,24 @@ not be treated as an export. S3 log delivery dates are not event-time bounds:
 the auditor rejects S3 events outside its window, and delivery can be delayed.
 Because the fetcher combines whole delivery-date files, late delivery alone can
 place events outside the window and fail the audit. Do not change the window to
-obtain a pass. Set it from the audit scope before inspecting results; if
-delivery lag makes the export wider than that scope, produce a separately scoped
-file that keeps the original export unchanged and records the source SHA-256,
-the selection rule, and the number of records excluded.
+obtain a pass. Set it from the audit scope before inspecting results, fetch at
+least one delivery date past its end, and derive a separately scoped copy:
+
+```zsh
+python3 compliance/scope_cloudtrail_export.py \
+  /secure/path/new-govcloud-evidence/cloudtrail_s3_raw.json \
+  --start-utc 2026-12-26T00:00:00Z --end-utc 2026-12-27T23:59:59Z \
+  --bucket your-evidence-bucket --output-dir /secure/path/new-scoped-evidence
+```
+
+It verifies the export against the hashed original logs, leaves both unchanged,
+and excludes only records whose `eventTime` is outside the window. Classical,
+missing and malformed observations are kept so the audit still fails on them.
+`scope_record.json` holds the source hashes, the selection rule, and the
+excluded counts. The command exits 2 when the window has no data events for the
+named bucket. Set `PQC_CLOUDTRAIL_JSON` to `cloudtrail_scoped.json`; the
+finalizer also retains the `scope_record.json` beside it. Keep the original
+export directory with the run evidence.
 Confirm selectors, delivery completeness, event-time scope, and provenance
 separately. A missing `tlsDetails.keyExchange` is an audit failure, not a pass.
 Use these files only for the federal lane, not the QDM001 closeout.

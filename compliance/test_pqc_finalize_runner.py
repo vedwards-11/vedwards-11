@@ -242,6 +242,22 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
         self.assertIn("cloudtrail_input.json", names)
         self.assertIn("pqc_finalization_status.json", names)
 
+    def test_cloudtrail_scope_record_is_retained_or_fails_the_gate(self):
+        record = self.work / "scope_record.json"
+        record.write_text('{"kept_record_count": 0}\n', encoding="utf-8")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.output / "cloudtrail_scope_record.json").read_bytes(),
+                         record.read_bytes())
+        self.assertIn("cloudtrail_scope_record.json", self._manifest_names())
+        shutil.rmtree(self.output)
+
+        result = self._run(("cloudtrail_scope_record.json",))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        check = self._status()["checks"]["CLOUDTRAIL"]
+        self.assertEqual(check["status"], "FAIL")
+        self.assertIn("scope record", check["detail"])
+
     def test_replay_with_symlinked_temporary_root(self):
         actual = self.work / "actual"
         actual.mkdir()

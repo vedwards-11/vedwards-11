@@ -270,6 +270,12 @@ if [[ -n "${PQC_CLOUDTRAIL_JSON:-}" ]]; then
   elif ! snapshot_file "$PQC_CLOUDTRAIL_JSON" "$OUT_DIR/cloudtrail_input.json"; then
     mark "CLOUDTRAIL" "FAIL" "$snapshot_error"
     print -u2 "FAIL CLOUDTRAIL: $snapshot_error"
+  elif [[ -e "${PQC_CLOUDTRAIL_JSON:h}/scope_record.json" ||
+          -L "${PQC_CLOUDTRAIL_JSON:h}/scope_record.json" ]] &&
+       ! snapshot_file "${PQC_CLOUDTRAIL_JSON:h}/scope_record.json" \
+           "$OUT_DIR/cloudtrail_scope_record.json"; then
+    mark "CLOUDTRAIL" "FAIL" "scope record: $snapshot_error"
+    print -u2 "FAIL CLOUDTRAIL: scope record: $snapshot_error"
   else
     run_step "CLOUDTRAIL" "cloudtrail_audit.log" "$PYTHON" \
       "$COMPLIANCE/audit_pqc_cloudtrail.py" "$OUT_DIR/cloudtrail_input.json" \
