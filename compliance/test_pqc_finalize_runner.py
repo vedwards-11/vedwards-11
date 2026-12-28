@@ -247,6 +247,8 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
         record = self.work / "scope_record.json"
         record.write_text(json.dumps({
             "scoped_export_sha256": hashlib.sha256(self.cloudtrail.read_bytes()).hexdigest(),
+            "window_start_utc": "2026-12-25T00:00:00Z",
+            "window_end_utc": "2026-12-26T00:00:00Z",
         }), encoding="utf-8")
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -264,12 +266,24 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
     def test_cloudtrail_scope_record_must_match_audited_snapshot(self):
         record = self.work / "scope_record.json"
         digest = hashlib.sha256(self.cloudtrail.read_bytes()).hexdigest()
+        start = "2026-12-25T00:00:00Z"
+        end = "2026-12-26T00:00:00Z"
         for content in (
             json.dumps({"scoped_export_sha256": "0" * 64}),
             json.dumps({"kept_record_count": 1}),
             "not json",
             json.dumps({"scoped_export_sha256": digest})[:-1]
             + ', "scoped_export_sha256": "' + digest + '"}',
+            json.dumps({
+                "scoped_export_sha256": digest,
+                "window_start_utc": "2026-12-24T00:00:00Z",
+                "window_end_utc": end,
+            }),
+            json.dumps({
+                "scoped_export_sha256": digest,
+                "window_start_utc": start,
+                "window_end_utc": "2026-12-27T00:00:00Z",
+            }),
         ):
             with self.subTest(content=content):
                 record.write_text(content, encoding="utf-8")
@@ -280,6 +294,17 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
                 self.assertIn("scope record", check["detail"])
                 self.assertFalse((self.output / "cloudtrail_audit_invoked").exists())
                 shutil.rmtree(self.output)
+
+    def test_scope_record_accepts_equivalent_utc_offsets(self):
+        record = self.work / "scope_record.json"
+        record.write_text(json.dumps({
+            "scoped_export_sha256": hashlib.sha256(self.cloudtrail.read_bytes()).hexdigest(),
+            "window_start_utc": "2026-12-24T19:00:00-05:00",
+            "window_end_utc": "2026-12-25T19:00:00-05:00",
+        }), encoding="utf-8")
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.output / "cloudtrail_audit_invoked").exists())
 
     def test_replay_with_symlinked_temporary_root(self):
         actual = self.work / "actual"

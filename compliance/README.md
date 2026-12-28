@@ -299,8 +299,11 @@ excluded counts. The command exits 2 without publishing when the window has no
 parseable in-window data events for the named bucket, and rejects a fetch without
 a later delivery date. Set `PQC_CLOUDTRAIL_JSON` to `cloudtrail_scoped.json`; the
 finalizer retains a `scope_record.json` beside it when present and verifies that
-its scoped-export hash matches the input snapshot. Keep the original export
-directory with the run evidence.
+its scoped-export hash and UTC audit bounds match the input snapshot and requested
+window. This is a behavioral CLOUDTRAIL gate requirement, not merely retained
+documentation: a missing, malformed, mismatched, or differently scoped record
+fails that gate before the audit runs. Keep the original export directory with
+the run evidence.
 Confirm selectors, delivery completeness, event-time scope, and provenance
 separately. A missing `tlsDetails.keyExchange` is an audit failure, not a pass.
 Use these files only for the federal lane, not the QDM001 closeout.
@@ -368,6 +371,9 @@ hashed. It does not retain the CycloneDX CLI's schema.
   `tlsDetails.keyExchange` field, rejects classical or missing observations,
   and hashes the supplied export. It cannot prove the export is complete or
   that CloudTrail was configured to deliver all expected data events.
+  When a neighboring `scope_record.json` is present, its export hash and audit
+  bounds must match the snapshotted export and requested window or the gate
+  fails before running the audit.
   `aws cloudtrail lookup-events` does not retrieve S3 data-event history;
   use the configured trail's delivered logs or CloudTrail Lake when data-event
   coverage is required.

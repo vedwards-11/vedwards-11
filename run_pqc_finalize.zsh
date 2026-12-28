@@ -287,13 +287,19 @@ try:
     digest = hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes()).hexdigest()
     if not isinstance(record, dict) or record.get("scoped_export_sha256") != digest:
         raise ValueError("scoped export hash mismatch or missing")
-except (OSError, UnicodeError, ValueError) as exc:
+    from audit_pqc_cloudtrail import _utc
+    for field, supplied in (("window_start_utc", sys.argv[4]),
+                            ("window_end_utc", sys.argv[5])):
+        if _utc(record[field]) != _utc(supplied):
+            raise ValueError(f"{field} does not match the requested audit window")
+except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as exc:
     print(f"Invalid CloudTrail scope record: {exc}", file=sys.stderr)
     sys.exit(1)
 ' "$OUT_DIR/cloudtrail_scope_record.json" "$OUT_DIR/cloudtrail_input.json" "$COMPLIANCE" \
+       "$PQC_CLOUDTRAIL_START" "$PQC_CLOUDTRAIL_END" \
        >"$OUT_DIR/cloudtrail_scope_validation.log" 2>&1; then
-    mark "CLOUDTRAIL" "FAIL" "scope record does not match input; see cloudtrail_scope_validation.log"
-    print -u2 "FAIL CLOUDTRAIL: scope record does not match input"
+    mark "CLOUDTRAIL" "FAIL" "scope record does not match input or audit window; see cloudtrail_scope_validation.log"
+    print -u2 "FAIL CLOUDTRAIL: scope record does not match input or audit window"
   else
     run_step "CLOUDTRAIL" "cloudtrail_audit.log" "$PYTHON" \
       "$COMPLIANCE/audit_pqc_cloudtrail.py" "$OUT_DIR/cloudtrail_input.json" \
