@@ -214,6 +214,58 @@ that configured source, preserve the original export, and set
 A passing audit proves only that every matching event in the supplied export
 has the expected field and value; it cannot prove the export is complete.
 
+### Separate QDM001 and federal AWS lanes
+
+QDM001 uses the commercial profile `aws-project-us-east-2` in `us-east-2`.
+Federal evidence uses `techsavvy-govcloud` in `us-gov-west-1`. Keep their
+buckets, KMS keys, identities, and evidence exports separate. These checks do
+not configure IAM, bucket policies, KMS, or prove that separation by themselves.
+Never commit evidence or credentials to this public repository.
+
+The QDM001 staging and checksum scripts are not in this repository. Before
+using external copies, inspect their hardcoded profiles, regions and bucket
+names; the preflight cannot control what they do:
+
+```zsh
+export QDM001_ACCOUNT=123456789012 QDM001_BUCKET=your-commercial-bucket
+export QDM001_BUCKET_OWNER=123456789012
+zsh compliance/check_qdm001_commercial.zsh
+```
+
+Replace the example IDs and bucket with approved values. The check verifies the
+caller partition and account, bucket owner, and bucket region; it runs no
+staging or verification scripts and changes no AWS resources. External scripts
+must enforce the same checks themselves, at the point of each AWS operation.
+Do not treat their success as PE sign-off or evidence sealing.
+
+For federal CloudTrail evidence, use the actual trail delivery prefix, including
+any configured S3 prefix or organization ID. Use a new directory outside the
+repository and an appropriately protected local filesystem:
+
+```zsh
+python3 compliance/fetch_govcloud_cloudtrail.py \
+  --bucket your-govcloud-trail-bucket \
+  --caller-account 123456789012 --bucket-owner 123456789012 \
+  --trail-prefix AWSLogs/123456789012/CloudTrail/us-gov-west-1 \
+  --start-date 2026-12-26 --end-date 2026-12-28 \
+  --output-dir /secure/path/new-govcloud-evidence
+python3 compliance/audit_pqc_cloudtrail.py \
+  /secure/path/new-govcloud-evidence/cloudtrail_s3_raw.json \
+  --start-utc 2026-12-26T00:00:00Z --end-utc 2026-12-28T23:59:59Z \
+  --report /secure/path/new-govcloud-evidence/audit.json
+```
+
+Supply actual account IDs and approved paths, and select the audit event-time
+window independently. The fetcher checks the caller account and partition and
+the bucket owner and region, retains original compressed logs and their hashes,
+and combines **all** records without filtering by service or key exchange.
+Retrieval and parse errors fail the run; an incomplete output directory must
+not be treated as an export. S3 log delivery dates are not event-time bounds:
+the auditor rejects S3 events outside its window, and delivery can be delayed.
+Confirm selectors, delivery completeness, event-time scope, and provenance
+separately. A missing `tlsDetails.keyExchange` is an audit failure, not a pass.
+Use these files only for the federal lane, not the QDM001 closeout.
+
 ### Check the new run before considering archival
 
 ```zsh
