@@ -196,8 +196,11 @@ fake these methods or synthesize passing JUnit results: that provider can have
 a separate API smoke/interoperability check, but it does not satisfy this
 ACVP replay gate.
 
-The runner invokes OSCAL validation as
-`oscal-cli validate <snapshot-file>`. Ensure the installed CLI is on `PATH`;
+The runner invokes OSCAL validation as `oscal-cli validate <snapshot-file>`
+when `oscal-cli --help` lists a top-level `validate` command, and otherwise as
+`oscal-cli component-definition validate <snapshot-file>` (the 1.x syntax). Do
+not probe with `oscal-cli validate --help`: version 1.0.3 exits 0 for it even
+though it has no such command. Ensure the installed CLI is on `PATH`;
 the gate relies on its exit status, so verify the log if the executable is
 unfamiliar or prints usage rather than validating.
 
@@ -315,8 +318,8 @@ hashed. It does not retain the CycloneDX CLI's schema.
   for all five vector families. A separate library provider certificate does
   not automatically validate your application binding, binary, configuration,
   or deployment.
-* **OSCAL_SCHEMA:** requires
-  `oscal-cli component-definition validate <file>` to succeed. JSON syntax
+* **OSCAL_SCHEMA:** requires the installed CLI's validation command, selected
+  as described above, to succeed. JSON syntax
   alone is not OSCAL schema validation. Control mappings remain proposals until
   checked against the selected catalog and implementation evidence is assessed.
 * **TLS_LIVE:** only attempted when `RUN_LIVE_TLS=1`. The probe requires OpenSSL
