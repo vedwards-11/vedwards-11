@@ -137,7 +137,14 @@ fi
 
 if command -v oscal-cli >/dev/null 2>&1; then
   if [[ "$OSCAL_SNAPSHOT_READY" == "1" ]]; then
-    run_step "OSCAL_SCHEMA" "oscal_validation.log" oscal-cli component-definition validate "$OSCAL_SNAPSHOT"
+    # oscal-cli 1.x exits 0 for `validate --help` without supporting `validate`,
+    # so select the syntax from the advertised command list instead.
+    oscal_help="$(oscal-cli --no-color --help 2>&1 || true)"
+    oscal_validate=(oscal-cli component-definition validate)
+    if grep -Eq '^[[:space:]]+validate([[:space:]]|$)' <<< "$oscal_help"; then
+      oscal_validate=(oscal-cli validate)
+    fi
+    run_step "OSCAL_SCHEMA" "oscal_validation.log" "${oscal_validate[@]}" "$OSCAL_SNAPSHOT"
   else
     mark "OSCAL_SCHEMA" "FAIL" "OSCAL snapshot unavailable"
     print -u2 "FAIL OSCAL_SCHEMA: OSCAL snapshot unavailable"

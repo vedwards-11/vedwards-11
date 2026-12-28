@@ -69,8 +69,23 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
             script = "#!/bin/sh\nexit 0\n"
             if name == "oscal-cli":
                 script = (
-                    '#!/bin/sh\nprintf "%s\\n" "$@" > "$PQC_OUT_DIR/oscal_args.txt"\n'
-                    'test "$1" = component-definition && test "$2" = validate\n'
+                    '#!/bin/sh\n'
+                    'for arg in "$@"; do\n'
+                    '  if test "$arg" = --help; then\n'
+                    '    printf "The following are available commands:\\n"\n'
+                    '    printf "   component-definition Perform an operation\\n"\n'
+                    '    if test "${OSCAL_TEST_SYNTAX:-legacy}" = generic; then\n'
+                    '      printf "   validate             Validate a document\\n"\n'
+                    '    fi\n'
+                    '    exit 0\n'
+                    '  fi\n'
+                    'done\n'
+                    'printf "%s\\n" "$@" > "$PQC_OUT_DIR/oscal_args.txt"\n'
+                    'if test "${OSCAL_TEST_SYNTAX:-legacy}" = generic; then\n'
+                    '  test "$1" = validate\n'
+                    'else\n'
+                    '  test "$1" = component-definition && test "$2" = validate\n'
+                    'fi\n'
                 )
             cli.write_text(script, encoding="utf-8")
             cli.chmod(0o700)
@@ -96,7 +111,7 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
         self.pin_manifest = self.work / "pins.json"
         self.pin_manifest.write_text(json.dumps({"files": files}), encoding="utf-8")
 
-    def _run(self, fail_snapshots=(), cbom_path=None):
+    def _run(self, fail_snapshots=(), cbom_path=None, oscal_syntax="legacy"):
         env = os.environ.copy()
         env.update({
             "PATH": f"{self.bin}:{env['PATH']}",
@@ -116,6 +131,7 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
             "PQC_ARCHIVE": "0",
             "RUN_LIVE_TLS": "0",
             "PQC_TEST_FAIL_SNAPSHOTS": ",".join(fail_snapshots),
+            "OSCAL_TEST_SYNTAX": oscal_syntax,
         })
         env.pop("PQC_FINALIZER_TEST_PHASE", None)
         return subprocess.run(
@@ -163,14 +179,20 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
             ],
         )
 
-    def test_oscal_validation_uses_component_definition_command(self):
-        result = self._run()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(
-            (self.output / "oscal_args.txt").read_text().splitlines(),
-            ["component-definition", "validate",
-             str(self.output / "pqc_testing_oscal_component.json")],
-        )
+    def test_oscal_validation_uses_syntax_advertised_by_installed_cli(self):
+        for syntax, command in (
+            ("legacy", ["component-definition", "validate"]),
+            ("generic", ["validate"]),
+        ):
+            with self.subTest(syntax=syntax):
+                result = self._run(oscal_syntax=syntax)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(
+                    (self.output / "oscal_args.txt").read_text().splitlines(),
+                    [*command, str(self.output / "pqc_testing_oscal_component.json")],
+                )
+                self.assertEqual(self._status()["checks"]["OSCAL_SCHEMA"]["status"], "PASS")
+                shutil.rmtree(self.output)
 
     def test_failed_snapshots_are_recorded_and_partial_files_excluded(self):
         result = self._run((
