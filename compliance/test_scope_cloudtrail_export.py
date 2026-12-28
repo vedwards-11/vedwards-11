@@ -28,11 +28,11 @@ class ScopeCloudTrailExportTests(unittest.TestCase):
         self.export = self.source / "cloudtrail_s3_raw.json"
         self.output = self.work / "scoped"
 
-    def write_export(self, records):
+    def write_export(self, records, delivery_end="2026-12-28"):
         data = gzip.compress(json.dumps({"Records": records}).encode())
         (self.source / "source-000000.json.gz").write_bytes(data)
         (self.source / "sources.json").write_text(json.dumps({
-            "delivery_start_date": "2026-12-26", "delivery_end_date": "2026-12-28",
+            "delivery_start_date": "2026-12-26", "delivery_end_date": delivery_end,
             "sources": [{"key": "k", "file": "source-000000.json.gz",
                          "sha256": hashlib.sha256(data).hexdigest()}],
         }))
@@ -94,7 +94,30 @@ class ScopeCloudTrailExportTests(unittest.TestCase):
         result = self.scope()
         self.assertEqual(result.returncode, 2)
         self.assertIn("not evidence for that bucket", result.stderr)
-        self.assertEqual(self.record()["bucket_data_event_count"], 0)
+        self.assertFalse(self.output.exists())
+
+    def test_untimed_bucket_events_do_not_satisfy_in_window_count(self):
+        for value in (None, "unknown", 123, "2026-12-27T23:59:59"):
+            with self.subTest(value=value):
+                self.write_export([event(value)])
+                result = self.scope()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(self.output.exists())
+
+    def test_untimed_events_remain_when_in_window_bucket_event_exists(self):
+        self.write_export([event(START), event("unknown")])
+        result = self.scope()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.record()["bucket_data_event_count"], 1)
+        self.assertEqual(self.record()["kept_record_count"], 2)
+        self.assertNotEqual(self.audit(self.output / "cloudtrail_scoped.json"), 0)
+
+    def test_fetch_must_include_a_delivery_date_after_window(self):
+        self.write_export([event(START)], delivery_end="2026-12-27")
+        result = self.scope()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("delivery date after the window", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_altered_export_or_original_log_publishes_nothing(self):
         for target in (self.export, self.source / "source-000000.json.gz"):

@@ -276,6 +276,24 @@ if [[ -n "${PQC_CLOUDTRAIL_JSON:-}" ]]; then
            "$OUT_DIR/cloudtrail_scope_record.json"; then
     mark "CLOUDTRAIL" "FAIL" "scope record: $snapshot_error"
     print -u2 "FAIL CLOUDTRAIL: scope record: $snapshot_error"
+  elif [[ -f "$OUT_DIR/cloudtrail_scope_record.json" ]] &&
+       ! "$PYTHON" -c '
+import hashlib, json, pathlib, sys
+sys.path.insert(0, sys.argv[3])
+from audit_pqc_cloudtrail import _unique_object
+try:
+    record = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"),
+                        object_pairs_hook=_unique_object)
+    digest = hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes()).hexdigest()
+    if not isinstance(record, dict) or record.get("scoped_export_sha256") != digest:
+        raise ValueError("scoped export hash mismatch or missing")
+except (OSError, UnicodeError, ValueError) as exc:
+    print(f"Invalid CloudTrail scope record: {exc}", file=sys.stderr)
+    sys.exit(1)
+' "$OUT_DIR/cloudtrail_scope_record.json" "$OUT_DIR/cloudtrail_input.json" "$COMPLIANCE" \
+       >"$OUT_DIR/cloudtrail_scope_validation.log" 2>&1; then
+    mark "CLOUDTRAIL" "FAIL" "scope record does not match input; see cloudtrail_scope_validation.log"
+    print -u2 "FAIL CLOUDTRAIL: scope record does not match input"
   else
     run_step "CLOUDTRAIL" "cloudtrail_audit.log" "$PYTHON" \
       "$COMPLIANCE/audit_pqc_cloudtrail.py" "$OUT_DIR/cloudtrail_input.json" \

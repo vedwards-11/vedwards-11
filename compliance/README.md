@@ -295,10 +295,12 @@ It verifies the export against the hashed original logs, leaves both unchanged,
 and excludes only records whose `eventTime` is outside the window. Classical,
 missing and malformed observations are kept so the audit still fails on them.
 `scope_record.json` holds the source hashes, the selection rule, and the
-excluded counts. The command exits 2 when the window has no data events for the
-named bucket. Set `PQC_CLOUDTRAIL_JSON` to `cloudtrail_scoped.json`; the
-finalizer also retains the `scope_record.json` beside it. Keep the original
-export directory with the run evidence.
+excluded counts. The command exits 2 without publishing when the window has no
+parseable in-window data events for the named bucket, and rejects a fetch without
+a later delivery date. Set `PQC_CLOUDTRAIL_JSON` to `cloudtrail_scoped.json`; the
+finalizer retains a `scope_record.json` beside it when present and verifies that
+its scoped-export hash matches the input snapshot. Keep the original export
+directory with the run evidence.
 Confirm selectors, delivery completeness, event-time scope, and provenance
 separately. A missing `tlsDetails.keyExchange` is an audit failure, not a pass.
 Use these files only for the federal lane, not the QDM001 closeout.

@@ -53,6 +53,7 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
             "if args and args[0].endswith('validate_acvp_evidence.py'):\n"
             "    raise SystemExit(0)\n"
             "if args and args[0].endswith('audit_pqc_cloudtrail.py'):\n"
+            "    pathlib.Path(os.environ['PQC_OUT_DIR'], 'cloudtrail_audit_invoked').touch()\n"
             "    raise SystemExit(0)\n"
             "if args and args[0].endswith('snapshot_pqc_file.py'):\n"
             "    failures = os.environ.get('PQC_TEST_FAIL_SNAPSHOTS', '').split(',')\n"
@@ -244,7 +245,9 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
 
     def test_cloudtrail_scope_record_is_retained_or_fails_the_gate(self):
         record = self.work / "scope_record.json"
-        record.write_text('{"kept_record_count": 0}\n', encoding="utf-8")
+        record.write_text(json.dumps({
+            "scoped_export_sha256": hashlib.sha256(self.cloudtrail.read_bytes()).hexdigest(),
+        }), encoding="utf-8")
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.output / "cloudtrail_scope_record.json").read_bytes(),
@@ -257,6 +260,26 @@ class PqcFinalizeRunnerTests(unittest.TestCase):
         check = self._status()["checks"]["CLOUDTRAIL"]
         self.assertEqual(check["status"], "FAIL")
         self.assertIn("scope record", check["detail"])
+
+    def test_cloudtrail_scope_record_must_match_audited_snapshot(self):
+        record = self.work / "scope_record.json"
+        digest = hashlib.sha256(self.cloudtrail.read_bytes()).hexdigest()
+        for content in (
+            json.dumps({"scoped_export_sha256": "0" * 64}),
+            json.dumps({"kept_record_count": 1}),
+            "not json",
+            json.dumps({"scoped_export_sha256": digest})[:-1]
+            + ', "scoped_export_sha256": "' + digest + '"}',
+        ):
+            with self.subTest(content=content):
+                record.write_text(content, encoding="utf-8")
+                result = self._run()
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                check = self._status()["checks"]["CLOUDTRAIL"]
+                self.assertEqual(check["status"], "FAIL")
+                self.assertIn("scope record", check["detail"])
+                self.assertFalse((self.output / "cloudtrail_audit_invoked").exists())
+                shutil.rmtree(self.output)
 
     def test_replay_with_symlinked_temporary_root(self):
         actual = self.work / "actual"

@@ -62,13 +62,18 @@ def position(record, start, end):
     return "before" if moment < start else "after" if moment > end else "kept"
 
 
-def is_bucket_data_event(record, bucket):
+def is_bucket_data_event(record, bucket, start, end):
     if not isinstance(record, dict):
         return False
     parameters = record.get("requestParameters")
-    return (record.get("eventSource") == "s3.amazonaws.com"
+    if not (record.get("eventSource") == "s3.amazonaws.com"
             and record.get("eventCategory") == "Data"
-            and isinstance(parameters, dict) and parameters.get("bucketName") == bucket)
+            and isinstance(parameters, dict) and parameters.get("bucketName") == bucket):
+        return False
+    try:
+        return start <= _utc(record.get("eventTime")) <= end
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def main():
@@ -100,6 +105,8 @@ def main():
     last = date.fromisoformat(manifest["delivery_end_date"])
     if start.date() < first or end.date() > last:
         raise ValueError("window extends beyond the fetched delivery dates")
+    if last <= end.date():
+        raise ValueError("fetch at least one delivery date after the window ends")
 
     kept, excluded = [], {"before": 0, "after": 0}
     for record in records:
@@ -108,7 +115,12 @@ def main():
             kept.append(record)
         else:
             excluded[where] += 1
-    bucket_events = sum(is_bucket_data_event(record, args.bucket) for record in kept)
+    bucket_events = sum(is_bucket_data_event(record, args.bucket, start, end) for record in kept)
+    if not bucket_events:
+        print(f"ERROR: no in-window data events for bucket {args.bucket}; "
+              "this is not evidence for that bucket; no scoped export was published",
+              file=sys.stderr)
+        return 2
     scoped = (json.dumps({"Records": kept}, indent=2) + "\n").encode("utf-8")
     report = {
         "source_export_sha256": hashlib.sha256(raw).hexdigest(),
@@ -141,13 +153,6 @@ def main():
         if not published:
             shutil.rmtree(staging, ignore_errors=True)
     print(json.dumps(report, indent=2))
-    if last == end.date():
-        print("NOTE: no later delivery date was fetched; late-delivered events may be missing.",
-              file=sys.stderr)
-    if not bucket_events:
-        print(f"ERROR: no in-window data events for bucket {args.bucket}; "
-              "this is not evidence for that bucket", file=sys.stderr)
-        return 2
     return 0
 
 
