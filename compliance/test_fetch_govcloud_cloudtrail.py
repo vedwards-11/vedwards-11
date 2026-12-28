@@ -81,7 +81,7 @@ class GovCloudFetchTests(unittest.TestCase):
         self.assertEqual(list(Path(self.temp.name).iterdir()), [])
 
     def test_publication_is_atomic_and_follows_manifest(self):
-        original_rename = fetch.os.rename
+        original_publish = fetch.publish_directory
 
         def check_publication(source, target):
             staged = Path(source)
@@ -89,13 +89,35 @@ class GovCloudFetchTests(unittest.TestCase):
             export = staged / "cloudtrail_s3_raw.json"
             self.assertEqual(json.loads(export.read_text())["Records"], self.records)
             self.assertFalse(Path(target).exists())
-            return original_rename(source, target)
+            return original_publish(source, target)
 
         with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
-            with patch.object(fetch.os, "rename", side_effect=check_publication) as rename:
+            with patch.object(fetch, "publish_directory", side_effect=check_publication) as rename:
                 fetch.main()
                 rename.assert_called_once()
         self.assertTrue((self.output / "cloudtrail_s3_raw.json").is_file())
+
+    def test_destination_created_during_retrieval_is_not_replaced(self):
+        def create_destination(command, **kwargs):
+            if "get-object" in command:
+                self.output.mkdir()
+            return self.response(command, **kwargs)
+
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", create_destination):
+            with self.assertRaises(FileExistsError):
+                fetch.main()
+        self.assertTrue(self.output.is_dir())
+        self.assertEqual(list(self.output.iterdir()), [])
+        self.assertEqual(list(Path(self.temp.name).iterdir()), [self.output])
+
+    def test_unavailable_atomic_rename_does_not_publish(self):
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(fetch.sys, "platform", "linux"), \
+                    patch.object(fetch.ctypes, "CDLL", return_value=object()):
+                with self.assertRaisesRegex(OSError, "atomic no-replace"):
+                    fetch.main()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(Path(self.temp.name).iterdir()), [])
 
     def test_partial_export_write_is_cleaned_up(self):
         original_dump = json.dump
@@ -115,7 +137,7 @@ class GovCloudFetchTests(unittest.TestCase):
 
     def test_failed_publication_cleans_temporary_export(self):
         with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
-            with patch.object(fetch.os, "rename", side_effect=OSError("publish failed")):
+            with patch.object(fetch, "publish_directory", side_effect=OSError("publish failed")):
                 with self.assertRaisesRegex(OSError, "publish failed"):
                     fetch.main()
         self.assertFalse(self.output.exists())

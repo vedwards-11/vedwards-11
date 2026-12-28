@@ -2,6 +2,8 @@
 """Retrieve a scoped set of GovCloud CloudTrail logs without filtering records."""
 
 import argparse
+import ctypes
+import errno
 import gzip
 import hashlib
 import json
@@ -22,6 +24,29 @@ def unique_keys(pairs):
             raise ValueError(f"duplicate JSON key: {key}")
         result[key] = value
     return result
+
+
+def publish_directory(source, destination):
+    if os.name == "nt":
+        os.rename(source, destination)
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform.startswith("linux"):
+        at_fdcwd, rename_noreplace = -100, 1
+        rename = getattr(libc, "renameat2", None)
+        arguments = (at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(destination),
+                     rename_noreplace)
+    elif sys.platform == "darwin":
+        rename_excl = 4
+        rename = getattr(libc, "renamex_np", None)
+        arguments = (os.fsencode(source), os.fsencode(destination), rename_excl)
+    else:
+        rename = None
+    if rename is None:
+        raise OSError(errno.ENOTSUP, "atomic no-replace directory rename is unavailable")
+    if rename(*arguments) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
 
 
 def main():
@@ -131,7 +156,7 @@ def main():
             os.fsync(manifest_file.fileno())
         os.replace(manifest_temp, staging / "sources.json")
         os.replace(combined_temp, staging / "cloudtrail_s3_raw.json")
-        os.rename(staging, output)
+        publish_directory(staging, output)
         published = True
     finally:
         if not published:
