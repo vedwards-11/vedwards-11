@@ -6,6 +6,8 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 import re
@@ -85,34 +87,56 @@ def main():
         raise ValueError("no CloudTrail log files found for the requested delivery dates")
 
     os.umask(0o077)
-    output.mkdir(mode=0o700, parents=False)
-    records = []
+    staging = Path(tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent))
+    os.chmod(staging, 0o700)
+    published = False
+    record_count = 0
     sources = []
-    for index, key in enumerate(keys):
-        local = output / f"source-{index:06d}.json.gz"
-        aws_json("s3api", "get-object", "--bucket", args.bucket, "--key", key,
-                 "--expected-bucket-owner", args.bucket_owner, str(local))
-        raw = local.read_bytes()
-        document = json.loads(gzip.decompress(raw), object_pairs_hook=unique_keys)
-        if not isinstance(document, dict) or not isinstance(document.get("Records"), list):
-            raise ValueError(f"invalid CloudTrail Records in {local.name}")
-        records.extend(document["Records"])
-        sources.append({"key": key, "file": local.name,
-                        "sha256": hashlib.sha256(raw).hexdigest()})
-    (output / "sources.json").write_text(json.dumps({
-        "bucket": args.bucket, "bucket_owner": args.bucket_owner,
-        "caller_account": args.caller_account, "region": "us-gov-west-1",
-        "delivery_start_date": args.start_date.isoformat(),
-        "delivery_end_date": args.end_date.isoformat(), "sources": sources,
-    }, indent=2) + "\n", encoding="utf-8")
-    temporary_export = output / ".cloudtrail_s3_raw.json.tmp"
+    combined_temp = staging / ".cloudtrail_s3_raw.json.tmp"
     try:
-        temporary_export.write_text(
-            json.dumps({"Records": records}, indent=2) + "\n", encoding="utf-8")
-        temporary_export.replace(output / "cloudtrail_s3_raw.json")
+        with combined_temp.open("w", encoding="utf-8") as combined:
+            combined.write('{"Records": [\n')
+            first_record = True
+            for index, key in enumerate(keys):
+                local = staging / f"source-{index:06d}.json.gz"
+                aws_json("s3api", "get-object", "--bucket", args.bucket, "--key", key,
+                         "--expected-bucket-owner", args.bucket_owner, str(local))
+                raw = local.read_bytes()
+                document = json.loads(gzip.decompress(raw), object_pairs_hook=unique_keys)
+                if not isinstance(document, dict) or not isinstance(document.get("Records"), list):
+                    raise ValueError(f"invalid CloudTrail Records in {local.name}")
+                for record in document["Records"]:
+                    if not first_record:
+                        combined.write(",\n")
+                    json.dump(record, combined, indent=2)
+                    first_record = False
+                    record_count += 1
+                sources.append({"key": key, "file": local.name,
+                                "sha256": hashlib.sha256(raw).hexdigest()})
+            combined.write("\n]}\n")
+            combined.flush()
+            os.fsync(combined.fileno())
+
+        manifest = {
+            "bucket": args.bucket, "bucket_owner": args.bucket_owner,
+            "caller_account": args.caller_account, "region": "us-gov-west-1",
+            "delivery_start_date": args.start_date.isoformat(),
+            "delivery_end_date": args.end_date.isoformat(), "sources": sources,
+        }
+        manifest_temp = staging / ".sources.json.tmp"
+        with manifest_temp.open("w", encoding="utf-8") as manifest_file:
+            json.dump(manifest, manifest_file, indent=2)
+            manifest_file.write("\n")
+            manifest_file.flush()
+            os.fsync(manifest_file.fileno())
+        os.replace(manifest_temp, staging / "sources.json")
+        os.replace(combined_temp, staging / "cloudtrail_s3_raw.json")
+        os.rename(staging, output)
+        published = True
     finally:
-        temporary_export.unlink(missing_ok=True)
-    print(f"Retrieved {len(keys)} original logs and {len(records)} unfiltered records into {output}")
+        if not published:
+            shutil.rmtree(staging, ignore_errors=True)
+    print(f"Retrieved {len(keys)} original logs and {record_count} unfiltered records into {output}")
     print("Delivery dates do not establish event-time coverage or complete trail delivery.")
 
 
