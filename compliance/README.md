@@ -259,6 +259,8 @@ Supply actual account IDs and approved paths, and select the audit event-time
 window independently. The fetcher checks the caller account and partition and
 the bucket owner and region, retains original compressed logs and their hashes,
 and combines **all** records without filtering by service or key exchange.
+Publication requires an atomic no-replace directory rename; unsupported
+platforms or filesystems fail without publishing the export.
 Retrieval and parse errors fail the run; an incomplete output directory must
 not be treated as an export. S3 log delivery dates are not event-time bounds:
 the auditor rejects S3 events outside its window, and delivery can be delayed.

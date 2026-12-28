@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -54,7 +55,94 @@ class GovCloudFetchTests(unittest.TestCase):
                        datetime(2026, 12, 29, tzinfo=timezone.utc))
         self.assertFalse(result["passed"])
         self.assertEqual(result["classical_key_exchange_count"], 1)
-        self.assertTrue((self.output / "source-000000.json.gz").is_file())
+        source = self.output / "source-000000.json.gz"
+        self.assertTrue(source.is_file())
+        manifest = json.loads((self.output / "sources.json").read_text())
+        self.assertEqual(manifest["sources"], [{
+            "key": "one.json.gz", "file": source.name,
+            "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        }])
+        self.assertFalse((self.output / ".cloudtrail_s3_raw.json.tmp").exists())
+
+    def test_manifest_failure_does_not_create_export(self):
+        original_dump = json.dump
+
+        def fail_manifest(value, stream, *args, **kwargs):
+            if Path(stream.name).name == ".sources.json.tmp":
+                original_dump(value, stream, *args, **kwargs)
+                raise OSError("manifest write failed")
+            return original_dump(value, stream, *args, **kwargs)
+
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(fetch.json, "dump", fail_manifest):
+                with self.assertRaisesRegex(OSError, "manifest write failed"):
+                    fetch.main()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(Path(self.temp.name).iterdir()), [])
+
+    def test_publication_is_atomic_and_follows_manifest(self):
+        original_publish = fetch.publish_directory
+
+        def check_publication(source, target):
+            staged = Path(source)
+            self.assertTrue((staged / "sources.json").is_file())
+            export = staged / "cloudtrail_s3_raw.json"
+            self.assertEqual(json.loads(export.read_text())["Records"], self.records)
+            self.assertFalse(Path(target).exists())
+            return original_publish(source, target)
+
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(fetch, "publish_directory", side_effect=check_publication) as rename:
+                fetch.main()
+                rename.assert_called_once()
+        self.assertTrue((self.output / "cloudtrail_s3_raw.json").is_file())
+
+    def test_destination_created_during_retrieval_is_not_replaced(self):
+        def create_destination(command, **kwargs):
+            if "get-object" in command:
+                self.output.mkdir()
+            return self.response(command, **kwargs)
+
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", create_destination):
+            with self.assertRaises(FileExistsError):
+                fetch.main()
+        self.assertTrue(self.output.is_dir())
+        self.assertEqual(list(self.output.iterdir()), [])
+        self.assertEqual(list(Path(self.temp.name).iterdir()), [self.output])
+
+    @unittest.skipIf(fetch.os.name == "nt", "Windows publication does not use libc")
+    def test_unavailable_atomic_rename_does_not_publish(self):
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(fetch.sys, "platform", "linux"), \
+                    patch.object(fetch.ctypes, "CDLL", return_value=object()):
+                with self.assertRaisesRegex(OSError, "atomic no-replace"):
+                    fetch.main()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(Path(self.temp.name).iterdir()), [])
+
+    def test_partial_export_write_is_cleaned_up(self):
+        original_dump = json.dump
+
+        def fail_export(value, stream, *args, **kwargs):
+            if Path(stream.name).name == ".cloudtrail_s3_raw.json.tmp":
+                original_dump(value, stream, *args, **kwargs)
+                raise OSError("export write failed")
+            return original_dump(value, stream, *args, **kwargs)
+
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(fetch.json, "dump", fail_export):
+                with self.assertRaisesRegex(OSError, "export write failed"):
+                    fetch.main()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(Path(self.temp.name).iterdir()), [])
+
+    def test_failed_publication_cleans_temporary_export(self):
+        with patch("sys.argv", self.args), patch.object(fetch.subprocess, "run", self.response):
+            with patch.object(fetch, "publish_directory", side_effect=OSError("publish failed")):
+                with self.assertRaisesRegex(OSError, "publish failed"):
+                    fetch.main()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(Path(self.temp.name).iterdir()), [])
 
     def test_download_error_does_not_create_export(self):
         def fail_download(command, **kwargs):
