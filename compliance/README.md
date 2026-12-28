@@ -217,6 +217,18 @@ that configured source, preserve the original export, and set
 A passing audit proves only that every matching event in the supplied export
 has the expected field and value; it cannot prove the export is complete.
 
+The audit selects records by `eventSource` only, not by bucket or event
+category. `CLOUDTRAIL: PASS` therefore does not establish that the export covers
+the intended bucket, contains any of its data events, or contains all of them.
+Before relying on a pass, separately record the trail's event selectors and the
+number of events in the export with `eventCategory` of `Data` for that bucket.
+
+From January 18, 2027, trails that already log S3 data events also receive S3
+lifecycle and authentication-failure events, subject to their selectors and
+billed at standard data-event rates. Check the audit requirement before
+excluding them. See
+[Understanding CloudTrail events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-events.html).
+
 ### Separate QDM001 and federal AWS lanes
 
 QDM001 uses the commercial profile `aws-project-us-east-2` in `us-east-2`.
@@ -267,6 +279,12 @@ platforms or filesystems fail without publishing the export.
 Retrieval and parse errors fail the run; an incomplete output directory must
 not be treated as an export. S3 log delivery dates are not event-time bounds:
 the auditor rejects S3 events outside its window, and delivery can be delayed.
+Because the fetcher combines whole delivery-date files, late delivery alone can
+place events outside the window and fail the audit. Do not change the window to
+obtain a pass. Set it from the audit scope before inspecting results; if
+delivery lag makes the export wider than that scope, produce a separately scoped
+file that keeps the original export unchanged and records the source SHA-256,
+the selection rule, and the number of records excluded.
 Confirm selectors, delivery completeness, event-time scope, and provenance
 separately. A missing `tlsDetails.keyExchange` is an audit failure, not a pass.
 Use these files only for the federal lane, not the QDM001 closeout.
