@@ -30,3 +30,7 @@ previous-placeholder.html
 artifacts/
 __pycache__/
 .pytest_cache/
+.terraform/
+*.tfstate
+*.tfstate.*
+.aws/
