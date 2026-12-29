@@ -1,0 +1,61 @@
+name: Validate FDR v1.0.0 & Merkle Proof Index
+
+on:
+  push:
+    paths:
+      - "validate_fdr.py"
+      - ".github/workflows/validate-fdr.yml"
+  pull_request:
+    paths:
+      - "validate_fdr.py"
+      - ".github/workflows/validate-fdr.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fdr-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest and jsonschema
+        run: python -m pip install --upgrade pip pytest jsonschema
+
+      - name: Run full positive & negative test suite
+        run: python -m pytest -v validate_fdr.py
+
+      - name: Generate and verify PUBLIC receipt & Merkle proof index
+        run: |
+          mkdir -p out
+          python validate_fdr.py --write-sample out/receipt.json --compartment PUBLIC
+          python validate_fdr.py --input out/receipt.json --compartment PUBLIC --write-proof-index out/proof_batch_index.json
+          python validate_fdr.py --verify-proof-index out/proof_batch_index.json --compartment PUBLIC
+
+      - name: Negative firewall check (PUBLIC receipt must fail SEALED gate)
+        run: |
+          if output=$(python validate_fdr.py --input out/receipt.json --compartment SEALED 2>&1); then
+            echo "ERROR: compartment firewall accepted a PUBLIC receipt at the SEALED gate"
+            exit 1
+          fi
+          if ! grep -q "COMPARTMENT_FIREWALL" <<< "$output"; then
+            echo "$output"
+            echo "ERROR: receipt validation failed for a reason other than the compartment firewall"
+            exit 1
+          fi
+          echo "PASS: compartment firewall blocked PUBLIC -> SEALED mismatch"
+
+      - name: Upload verified CI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdr-synthetic-artifacts
+          path: |
+            out/receipt.json
+            out/proof_batch_index.json
