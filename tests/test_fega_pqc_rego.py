@@ -343,13 +343,30 @@ def test_pqc_001_start(epoch, expected):
                        if key != "legacy_verify_only"},
         },
         {**_base_mldsa(), "crypto": {**_base_mldsa()["crypto"], "legacy_verify_only": "yes"}},
-        {**_base_mldsa(), "crypto": {**_base_mldsa()["crypto"], "algorithm": ""}},
     ],
 )
 def test_invalid_required_fields_fail_closed(payload):
     result = _opa_eval(payload)
     assert result["status"] == "BLOCK"
     assert any(reason.startswith("FEGA-PQC-INPUT") for reason in result["reasons"])
+
+
+@pytest.mark.parametrize("algorithm", ["", "ML-DSA-65", "X25519", "ML-DSA-8x", "rsa-2048"])
+def test_missing_or_unrecognized_algorithm_blocks_with_pqc_000(algorithm):
+    payload = _base_mldsa()
+    payload["crypto"]["algorithm"] = algorithm
+    result = _opa_eval(payload)
+    assert result["status"] == "BLOCK"
+    assert result["http_code"] == 403
+    assert any(reason.startswith("FEGA-PQC-000") for reason in result["reasons"])
+
+
+def test_missing_algorithm_blocks_with_pqc_000():
+    payload = _base_mldsa()
+    del payload["crypto"]["algorithm"]
+    result = _opa_eval(payload)
+    assert result["status"] == "BLOCK"
+    assert any(reason.startswith("FEGA-PQC-000") for reason in result["reasons"])
 
 
 def test_missing_prehash_fails_closed():

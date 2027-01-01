@@ -2,10 +2,11 @@ package fega.runtime.verification
 
 import rego.v1
 
-# Algorithms not named in the sets below are blocked; names match exactly. This
-# is not a full input schema. The caller must validate all other fields and provide a trusted
-# evaluation time, operation type, and independently verified signature results.
-# Returned HTTP codes are advisory; enforcement belongs to the caller.
+# Algorithms not named in known_algorithms are blocked; names match exactly.
+# This is not a full input schema or alias normalizer. The caller must provide
+# a trusted evaluation time and operation (sign, verify, key_exchange), and
+# independently verify signatures before asserting all_components_verified.
+# Rego cannot establish those inputs' truth; returned HTTP codes are advisory.
 #
 # ---------------------------------------------------------------------------
 # Reference cutoffs (Unix epoch seconds, UTC)
@@ -63,7 +64,7 @@ phase2_classical := {
 approved_pqc_sigs := {"ML_DSA_87", "ML-DSA-87", "SLH_DSA_SHA2_256f", "SLH_DSA_SHAKE_256f"}
 approved_hashml87_hashes := {"SHA-512", "SHAKE256-512"}
 
-recognized_algorithms := ((disallowed_immediate | sub384_curves) | phase2_classical) | approved_pqc_sigs
+known_algorithms := ((disallowed_immediate | sub384_curves) | phase2_classical) | approved_pqc_sigs
 
 # ---------------------------------------------------------------------------
 # Hard BLOCK rules (HTTP 403)
@@ -86,21 +87,16 @@ valid_legacy_verify_only if {
     is_boolean(input.crypto.legacy_verify_only)
 }
 
-deny contains "FEGA-PQC-INPUT [BLOCK]: crypto.algorithm must be a nonempty string" if {
-    not valid_algorithm
-}
-
-valid_algorithm if {
-    is_string(input.crypto.algorithm)
-    input.crypto.algorithm != ""
+deny contains "FEGA-PQC-000 [BLOCK]: crypto.algorithm is missing or is not a string" if {
+    not is_string(object.get(input.crypto, "algorithm", null))
 }
 
 # Applies even to legacy verification and dual signatures
 deny contains msg if {
-    valid_algorithm
     alg := input.crypto.algorithm
-    not alg in recognized_algorithms
-    msg := sprintf("FEGA-PQC-INPUT [BLOCK]: crypto.algorithm %q is not recognized by this policy", [alg])
+    is_string(alg)
+    not alg in known_algorithms
+    msg := sprintf("FEGA-PQC-000 [BLOCK]: crypto.algorithm %q is not recognized by this policy", [alg])
 }
 
 deny contains msg if {

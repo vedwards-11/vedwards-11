@@ -386,13 +386,21 @@ test_hashml_missing_prehash_blocks if {
 }
 
 test_unrecognized_algorithm_blocks if {
-    every alg in ["RSA-1024", "rsa-2048", "ML-KEM-1024"] {
+    every alg in ["RSA-1024", "rsa-2048", "ML-KEM-1024", "ML-DSA-65", "X25519", "ML-DSA-8x"] {
         payload := json.patch(base_mldsa, [{"op": "replace", "path": "/crypto/algorithm", "value": alg}])
         result := decision with input as payload
         result.status == "BLOCK"
         result.http_code == 403
-        result.reasons == {sprintf("FEGA-PQC-INPUT [BLOCK]: crypto.algorithm %q is not recognized by this policy", [alg])}
+        result.reasons == {sprintf("FEGA-PQC-000 [BLOCK]: crypto.algorithm %q is not recognized by this policy", [alg])}
     }
+}
+
+test_missing_algorithm_blocks_with_pqc_000 if {
+    payload := json.patch(base_mldsa, [{"op": "remove", "path": "/crypto/algorithm"}])
+    result := decision with input as payload
+    result.status == "BLOCK"
+    result.http_code == 403
+    result.reasons == {"FEGA-PQC-000 [BLOCK]: crypto.algorithm is missing or is not a string"}
 }
 
 test_unrecognized_algorithm_has_no_legacy_or_dual_exemption if {
@@ -406,6 +414,8 @@ test_unrecognized_algorithm_has_no_legacy_or_dual_exemption if {
     every payload in [legacy, dual] {
         result := decision with input as payload
         result.status == "BLOCK"
+        some reason in result.reasons
+        startswith(reason, "FEGA-PQC-000")
     }
 }
 
