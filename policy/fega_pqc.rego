@@ -2,8 +2,8 @@ package fega.runtime.verification
 
 import rego.v1
 
-# Evaluates only the listed rules; it is not an algorithm allowlist or a full
-# input schema. The caller must validate all other fields and provide a trusted
+# Algorithms not named in the sets below are blocked; names match exactly. This
+# is not a full input schema. The caller must validate all other fields and provide a trusted
 # evaluation time, operation type, and independently verified signature results.
 # Returned HTTP codes are advisory; enforcement belongs to the caller.
 #
@@ -63,6 +63,8 @@ phase2_classical := {
 approved_pqc_sigs := {"ML_DSA_87", "ML-DSA-87", "SLH_DSA_SHA2_256f", "SLH_DSA_SHAKE_256f"}
 approved_hashml87_hashes := {"SHA-512", "SHAKE256-512"}
 
+recognized_algorithms := ((disallowed_immediate | sub384_curves) | phase2_classical) | approved_pqc_sigs
+
 # ---------------------------------------------------------------------------
 # Hard BLOCK rules (HTTP 403)
 # ---------------------------------------------------------------------------
@@ -91,6 +93,14 @@ deny contains "FEGA-PQC-INPUT [BLOCK]: crypto.algorithm must be a nonempty strin
 valid_algorithm if {
     is_string(input.crypto.algorithm)
     input.crypto.algorithm != ""
+}
+
+# Applies even to legacy verification and dual signatures
+deny contains msg if {
+    valid_algorithm
+    alg := input.crypto.algorithm
+    not alg in recognized_algorithms
+    msg := sprintf("FEGA-PQC-INPUT [BLOCK]: crypto.algorithm %q is not recognized by this policy", [alg])
 }
 
 deny contains msg if {

@@ -384,3 +384,35 @@ test_hashml_missing_prehash_blocks if {
     some reason in result.reasons
     startswith(reason, "FEGA-PQC-004")
 }
+
+test_unrecognized_algorithm_blocks if {
+    every alg in ["RSA-1024", "rsa-2048", "ML-KEM-1024"] {
+        payload := json.patch(base_mldsa, [{"op": "replace", "path": "/crypto/algorithm", "value": alg}])
+        result := decision with input as payload
+        result.status == "BLOCK"
+        result.http_code == 403
+        result.reasons == {sprintf("FEGA-PQC-INPUT [BLOCK]: crypto.algorithm %q is not recognized by this policy", [alg])}
+    }
+}
+
+test_unrecognized_algorithm_has_no_legacy_or_dual_exemption if {
+    base := json.patch(base_mldsa, [{"op": "replace", "path": "/crypto/algorithm", "value": "RSA-1024"}])
+    legacy := json.patch(base, [{"op": "replace", "path": "/crypto/legacy_verify_only", "value": true}])
+    dual := json.patch(base, [
+        {"op": "replace", "path": "/crypto/dual_signature", "value": true},
+        {"op": "add", "path": "/crypto/pqc_component", "value": "ML-DSA-87"},
+        {"op": "add", "path": "/crypto/all_components_verified", "value": true},
+    ])
+    every payload in [legacy, dual] {
+        result := decision with input as payload
+        result.status == "BLOCK"
+    }
+}
+
+test_approved_pqc_signature_algorithms_pass if {
+    every alg in approved_pqc_sigs {
+        payload := json.patch(base_mldsa, [{"op": "replace", "path": "/crypto/algorithm", "value": alg}])
+        result := decision with input as payload
+        result.status == "PASS"
+    }
+}

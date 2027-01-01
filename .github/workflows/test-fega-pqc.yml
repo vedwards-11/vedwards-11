@@ -1,0 +1,48 @@
+name: Test FEGA PQC policy
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "policy/**"
+      - "tests/test_fega_pqc_rego.py"
+      - "conftest.py"
+      - "pytest.ini"
+      - ".github/workflows/test-fega-pqc.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  policy-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPA_VERSION: v1.23.3
+      OPA_SHA256: eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install OPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bin/opa" \
+            "https://github.com/open-policy-agent/opa/releases/download/${OPA_VERSION}/opa_linux_amd64_static"
+          echo "${OPA_SHA256}  $RUNNER_TEMP/bin/opa" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/opa"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Install pytest
+        run: python -m pip install pytest
+
+      - name: Run OPA and pytest suites
+        run: python -m pytest -v tests/test_fega_pqc_rego.py
