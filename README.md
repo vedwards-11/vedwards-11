@@ -5,6 +5,9 @@ Standalone MCP audit validation and synthetic dry-run tooling lives in
 unless explicitly configured and executed.
 PQC evidence policy gates and the dry-run-first evidence collector are in
 [`compliance/`](compliance/README.md) and [`run_pqc_finalize.zsh`](run_pqc_finalize.zsh).
+The local-only, dry-run-first vault inventory installer is in
+[`vault_pipeline/`](vault_pipeline/README.md). It verifies source bytes without
+uploading evidence or automatically generating legal certifications.
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
